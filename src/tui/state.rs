@@ -1,0 +1,896 @@
+use std::collections::BTreeMap;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use jeesh::discovery::AgentInstance;
+use jeesh::state::AgentStatus;
+use jeesh::tmux::ControlKey;
+
+/// Active interaction mode for the popup TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    Normal,
+    Prompt,
+}
+
+/// Non-fatal feedback or error banner shown in the footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusNotice {
+    Info(String),
+    Error(String),
+}
+
+/// Flattened row representation for the session-grouped left agent list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListRow {
+    SessionHeader {
+        session: String,
+        total: usize,
+        waiting: usize,
+    },
+    Agent(usize),
+}
+
+/// Side-effect requested by pure key handling, executed by the TUI runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAction {
+    None,
+    SelectionChanged(String),
+    SendPrompt { pane_id: String, text: String },
+    SendControlKey { pane_id: String, key: ControlKey },
+    JumpToPane { pane_id: String },
+    Quit,
+}
+
+/// Terminal-independent state model for the `jeesh` popup TUI.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    agents: Vec<AgentInstance>,
+    rows: Vec<ListRow>,
+    selected: Option<usize>,
+    mode: InputMode,
+    prompt_input: String,
+    prompt_cursor: usize,
+    full_width_preview: bool,
+    preview: String,
+    preview_pane_id: Option<String>,
+    notice: Option<StatusNotice>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            agents: Vec::new(),
+            rows: Vec::new(),
+            selected: None,
+            mode: InputMode::Normal,
+            prompt_input: String::new(),
+            prompt_cursor: 0,
+            full_width_preview: false,
+            preview: String::new(),
+            preview_pane_id: None,
+            notice: None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_agents(agents: Vec<AgentInstance>) -> Self {
+        let mut state = Self::new();
+        state.apply_agents(agents);
+        state
+    }
+
+    #[must_use]
+    pub fn agents(&self) -> &[AgentInstance] {
+        &self.agents
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[ListRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub const fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[must_use]
+    pub fn selected_agent(&self) -> Option<&AgentInstance> {
+        self.selected.and_then(|idx| self.agents.get(idx))
+    }
+
+    /// Index inside `rows()` matching the currently selected agent, if any.
+    #[must_use]
+    pub fn selected_row_index(&self) -> Option<usize> {
+        let target = self.selected?;
+        self.rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Agent(idx) if *idx == target))
+    }
+
+    #[must_use]
+    pub fn waiting_count(&self) -> usize {
+        self.agents
+            .iter()
+            .filter(|agent| agent.status == AgentStatus::Waiting)
+            .count()
+    }
+
+    #[must_use]
+    pub const fn mode(&self) -> InputMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub fn prompt_input(&self) -> &str {
+        &self.prompt_input
+    }
+
+    #[must_use]
+    pub const fn prompt_cursor(&self) -> usize {
+        self.prompt_cursor
+    }
+
+    /// Character offset of the prompt cursor (safe for terminal cursor X positioning).
+    #[must_use]
+    pub fn prompt_cursor_chars(&self) -> usize {
+        self.prompt_input[..self.prompt_cursor].chars().count()
+    }
+
+    #[must_use]
+    pub const fn full_width_preview(&self) -> bool {
+        self.full_width_preview
+    }
+
+    #[must_use]
+    pub fn preview(&self) -> &str {
+        &self.preview
+    }
+
+    #[must_use]
+    pub fn preview_pane_id(&self) -> Option<&str> {
+        self.preview_pane_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn notice(&self) -> Option<&StatusNotice> {
+        self.notice.as_ref()
+    }
+
+    pub fn set_preview(&mut self, pane_id: String, output: String) {
+        self.preview_pane_id = Some(pane_id);
+        self.preview = output;
+    }
+
+    pub fn clear_preview(&mut self) {
+        self.preview_pane_id = None;
+        self.preview.clear();
+    }
+
+    pub fn set_info(&mut self, message: impl Into<String>) {
+        self.notice = Some(StatusNotice::Info(message.into()));
+    }
+
+    pub fn set_error(&mut self, message: impl Into<String>) {
+        self.notice = Some(StatusNotice::Error(message.into()));
+    }
+
+    pub fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+
+    /// Replace the live agent list with freshly discovered agents, grouping by
+    /// tmux session with `waiting` surfaced at the top and preserving selection
+    /// by `pane_id`.
+    ///
+    /// Returns `true` if the selected `pane_id` changed.
+    pub fn apply_agents(&mut self, agents: Vec<AgentInstance>) -> bool {
+        let prev_pane_id = self.selected_agent().map(|a| a.pane_id.clone());
+        let prev_idx = self.selected;
+
+        let (ordered, rows) = group_and_order_agents(agents);
+        self.agents = ordered;
+        self.rows = rows;
+
+        self.selected = if self.agents.is_empty() {
+            None
+        } else if let Some(ref pane_id) = prev_pane_id {
+            self.agents
+                .iter()
+                .position(|a| &a.pane_id == pane_id)
+                .or_else(|| {
+                    prev_idx
+                        .map(|idx| idx.min(self.agents.len() - 1))
+                        .or(Some(0))
+                })
+        } else {
+            Some(0)
+        };
+
+        let new_pane_id = self.selected_agent().map(|a| a.pane_id.as_str());
+        let changed = prev_pane_id.as_deref() != new_pane_id;
+        if self.selected.is_none() {
+            self.clear_preview();
+            if self.mode == InputMode::Prompt {
+                self.cancel_prompt();
+            }
+        } else if changed {
+            self.clear_preview();
+        }
+        changed
+    }
+
+    /// Pure key-event reducer translating terminal keystrokes into state updates
+    /// and runtime actions.
+    pub fn handle_key_event(&mut self, key: KeyEvent) -> AppAction {
+        if key.kind == KeyEventKind::Release {
+            return AppAction::None;
+        }
+
+        match self.mode {
+            InputMode::Normal => self.handle_normal_key(key),
+            InputMode::Prompt => self.handle_prompt_key(key),
+        }
+    }
+
+    fn handle_normal_key(&mut self, key: KeyEvent) -> AppAction {
+        let is_repeat = key.kind == KeyEventKind::Repeat;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        match key.code {
+            KeyCode::Char('c') if ctrl && !is_repeat => {
+                if let Some(pane_id) = self.selected_pane_id() {
+                    AppAction::SendControlKey {
+                        pane_id,
+                        key: ControlKey::Interrupt,
+                    }
+                } else {
+                    AppAction::Quit
+                }
+            }
+            KeyCode::Char('q') if !ctrl && !is_repeat => AppAction::Quit,
+            KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
+            KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
+            KeyCode::Char(']') if !ctrl => self.jump_waiting(1),
+            KeyCode::Char('[') if !ctrl => self.jump_waiting(-1),
+            KeyCode::Tab if !is_repeat => {
+                self.full_width_preview = !self.full_width_preview;
+                AppAction::None
+            }
+            KeyCode::Char('i') if !ctrl && !is_repeat => {
+                if self.selected.is_some() {
+                    self.mode = InputMode::Prompt;
+                    self.clear_notice();
+                } else {
+                    self.set_info("No agent selected");
+                }
+                AppAction::None
+            }
+            KeyCode::Char('y') | KeyCode::Enter if !ctrl && !is_repeat => {
+                self.dispatch_control_key(ControlKey::Accept)
+            }
+            KeyCode::Char('n') | KeyCode::Esc if !ctrl && !is_repeat => {
+                self.dispatch_control_key(ControlKey::Reject)
+            }
+            KeyCode::Char('o') if !ctrl && !is_repeat => {
+                if let Some(pane_id) = self.selected_pane_id() {
+                    AppAction::JumpToPane { pane_id }
+                } else {
+                    self.set_info("No agent selected");
+                    AppAction::None
+                }
+            }
+            _ => AppAction::None,
+        }
+    }
+
+    fn handle_prompt_key(&mut self, key: KeyEvent) -> AppAction {
+        let is_repeat = key.kind == KeyEventKind::Repeat;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        match key.code {
+            KeyCode::Esc if !is_repeat => {
+                self.cancel_prompt();
+                AppAction::None
+            }
+            KeyCode::Char('c') if ctrl && !is_repeat => {
+                self.cancel_prompt();
+                AppAction::None
+            }
+            KeyCode::Enter if !is_repeat => self.submit_prompt(),
+            KeyCode::Backspace => {
+                self.delete_char_before_cursor();
+                AppAction::None
+            }
+            KeyCode::Delete => {
+                self.delete_char_at_cursor();
+                AppAction::None
+            }
+            KeyCode::Left => {
+                self.move_cursor_left();
+                AppAction::None
+            }
+            KeyCode::Right => {
+                self.move_cursor_right();
+                AppAction::None
+            }
+            KeyCode::Home => {
+                self.prompt_cursor = 0;
+                AppAction::None
+            }
+            KeyCode::End => {
+                self.prompt_cursor = self.prompt_input.len();
+                AppAction::None
+            }
+            KeyCode::Char('a') if ctrl => {
+                self.prompt_cursor = 0;
+                AppAction::None
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.prompt_cursor = self.prompt_input.len();
+                AppAction::None
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.prompt_input.clear();
+                self.prompt_cursor = 0;
+                AppAction::None
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                self.prompt_input.insert(self.prompt_cursor, ch);
+                self.prompt_cursor += ch.len_utf8();
+                AppAction::None
+            }
+            _ => AppAction::None,
+        }
+    }
+
+    fn selected_pane_id(&self) -> Option<String> {
+        self.selected_agent().map(|a| a.pane_id.clone())
+    }
+
+    fn dispatch_control_key(&mut self, key: ControlKey) -> AppAction {
+        if let Some(pane_id) = self.selected_pane_id() {
+            AppAction::SendControlKey { pane_id, key }
+        } else {
+            self.set_info("No agent selected");
+            AppAction::None
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) -> AppAction {
+        if self.agents.is_empty() {
+            return AppAction::None;
+        }
+        let current = self.selected.unwrap_or(0);
+        let max_idx = self.agents.len() - 1;
+        let next = if delta.is_negative() {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            (current + delta as usize).min(max_idx)
+        };
+        self.select_index(next)
+    }
+
+    fn jump_waiting(&mut self, direction: isize) -> AppAction {
+        let waiting_indices: Vec<usize> = self
+            .agents
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, agent)| (agent.status == AgentStatus::Waiting).then_some(idx))
+            .collect();
+
+        if waiting_indices.is_empty() {
+            self.set_info("No waiting agents");
+            return AppAction::None;
+        }
+
+        let current = self.selected.unwrap_or(0);
+        let target = if direction >= 0 {
+            waiting_indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > current)
+                .unwrap_or(waiting_indices[0])
+        } else {
+            waiting_indices
+                .iter()
+                .copied()
+                .rev()
+                .find(|&idx| idx < current)
+                .unwrap_or(*waiting_indices.last().unwrap())
+        };
+
+        self.clear_notice();
+        self.select_index(target)
+    }
+
+    fn select_index(&mut self, index: usize) -> AppAction {
+        if self.selected == Some(index) {
+            return AppAction::None;
+        }
+        self.selected = Some(index);
+        self.clear_preview();
+        self.clear_notice();
+        AppAction::SelectionChanged(self.agents[index].pane_id.clone())
+    }
+
+    fn cancel_prompt(&mut self) {
+        self.prompt_input.clear();
+        self.prompt_cursor = 0;
+        self.mode = InputMode::Normal;
+    }
+
+    fn submit_prompt(&mut self) -> AppAction {
+        let Some(pane_id) = self.selected_pane_id() else {
+            self.cancel_prompt();
+            self.set_info("No agent selected");
+            return AppAction::None;
+        };
+
+        if self.prompt_input.trim().is_empty() {
+            self.cancel_prompt();
+            self.set_info("Prompt is empty");
+            return AppAction::None;
+        }
+
+        let text = std::mem::take(&mut self.prompt_input);
+        self.prompt_cursor = 0;
+        self.mode = InputMode::Normal;
+        self.clear_notice();
+        AppAction::SendPrompt { pane_id, text }
+    }
+
+    fn move_cursor_left(&mut self) {
+        if self.prompt_cursor == 0 {
+            return;
+        }
+        if let Some((idx, _)) = self.prompt_input[..self.prompt_cursor]
+            .char_indices()
+            .last()
+        {
+            self.prompt_cursor = idx;
+        }
+    }
+
+    fn move_cursor_right(&mut self) {
+        if self.prompt_cursor >= self.prompt_input.len() {
+            return;
+        }
+        if let Some(ch) = self.prompt_input[self.prompt_cursor..].chars().next() {
+            self.prompt_cursor += ch.len_utf8();
+        }
+    }
+
+    fn delete_char_before_cursor(&mut self) {
+        if self.prompt_cursor == 0 {
+            return;
+        }
+        if let Some((idx, _)) = self.prompt_input[..self.prompt_cursor]
+            .char_indices()
+            .last()
+        {
+            self.prompt_input.remove(idx);
+            self.prompt_cursor = idx;
+        }
+    }
+
+    fn delete_char_at_cursor(&mut self) {
+        if self.prompt_cursor < self.prompt_input.len() {
+            self.prompt_input.remove(self.prompt_cursor);
+        }
+    }
+}
+
+/// Group agents by tmux session, sorting sessions with `waiting` agents first
+/// (then best agent status, then session name), and ordering agents inside each
+/// session by `waiting -> working -> idle -> unknown`, window index, and pane ID.
+#[must_use]
+pub fn group_and_order_agents(agents: Vec<AgentInstance>) -> (Vec<AgentInstance>, Vec<ListRow>) {
+    let mut by_session: BTreeMap<String, Vec<AgentInstance>> = BTreeMap::new();
+    for agent in agents {
+        by_session
+            .entry(agent.tmux_session.clone())
+            .or_default()
+            .push(agent);
+    }
+
+    let mut groups: Vec<(String, Vec<AgentInstance>)> = by_session.into_iter().collect();
+    for (_, group) in &mut groups {
+        group.sort_by(|a, b| {
+            a.status
+                .cmp(&b.status)
+                .then_with(|| a.window_index.cmp(&b.window_index))
+                .then_with(|| pane_numeric_id(&a.pane_id).cmp(&pane_numeric_id(&b.pane_id)))
+                .then_with(|| a.pane_id.cmp(&b.pane_id))
+        });
+    }
+
+    groups.sort_by(|(name_a, group_a), (name_b, group_b)| {
+        let best_a = group_a
+            .first()
+            .map_or(AgentStatus::Unknown, |agent| agent.status);
+        let best_b = group_b
+            .first()
+            .map_or(AgentStatus::Unknown, |agent| agent.status);
+        best_a.cmp(&best_b).then_with(|| name_a.cmp(name_b))
+    });
+
+    let total_agents: usize = groups.iter().map(|(_, g)| g.len()).sum();
+    let mut ordered = Vec::with_capacity(total_agents);
+    let mut rows = Vec::with_capacity(total_agents + groups.len());
+
+    for (session, group) in groups {
+        let waiting = group
+            .iter()
+            .filter(|a| a.status == AgentStatus::Waiting)
+            .count();
+        let total = group.len();
+        rows.push(ListRow::SessionHeader {
+            session,
+            total,
+            waiting,
+        });
+        for agent in group {
+            let idx = ordered.len();
+            ordered.push(agent);
+            rows.push(ListRow::Agent(idx));
+        }
+    }
+
+    (ordered, rows)
+}
+
+fn pane_numeric_id(pane_id: &str) -> u64 {
+    pane_id
+        .strip_prefix('%')
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jeesh::agent::AgentKind;
+
+    fn make_agent(
+        pane_id: &str,
+        session: &str,
+        window_index: u32,
+        agent: AgentKind,
+        status: AgentStatus,
+    ) -> AgentInstance {
+        AgentInstance {
+            pane_id: pane_id.to_string(),
+            agent,
+            status,
+            tmux_session: session.to_string(),
+            window_index,
+            window_name: format!("win-{window_index}"),
+            command: agent.as_str().to_string(),
+            cwd: format!("/home/ender/coding/{session}"),
+            title: format!("{session}-{pane_id}"),
+            pid: 1000,
+            session_id: None,
+            session_name: None,
+            started_at: None,
+            agent_role: None,
+            status_updated_at: None,
+            message: None,
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl_key(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn groups_by_session_with_waiting_sessions_and_agents_first() {
+        let agents = vec![
+            make_agent("%1", "alpha", 1, AgentKind::Claude, AgentStatus::Idle),
+            make_agent("%2", "zeta", 2, AgentKind::Agy, AgentStatus::Working),
+            make_agent("%3", "zeta", 1, AgentKind::Claude, AgentStatus::Waiting),
+            make_agent("%4", "beta", 0, AgentKind::Agy, AgentStatus::Working),
+            make_agent("%5", "alpha", 0, AgentKind::Claude, AgentStatus::Unknown),
+        ];
+
+        let state = AppState::from_agents(agents);
+        let pane_order: Vec<&str> = state.agents().iter().map(|a| a.pane_id.as_str()).collect();
+        // zeta has a Waiting agent so zeta comes first (Waiting %3 then Working %2),
+        // then beta (Working %4), then alpha (Idle %1 then Unknown %5).
+        assert_eq!(pane_order, vec!["%3", "%2", "%4", "%1", "%5"]);
+
+        assert_eq!(
+            state.rows(),
+            &[
+                ListRow::SessionHeader {
+                    session: "zeta".to_string(),
+                    total: 2,
+                    waiting: 1,
+                },
+                ListRow::Agent(0),
+                ListRow::Agent(1),
+                ListRow::SessionHeader {
+                    session: "beta".to_string(),
+                    total: 1,
+                    waiting: 0,
+                },
+                ListRow::Agent(2),
+                ListRow::SessionHeader {
+                    session: "alpha".to_string(),
+                    total: 2,
+                    waiting: 0,
+                },
+                ListRow::Agent(3),
+                ListRow::Agent(4),
+            ]
+        );
+        assert_eq!(state.selected_index(), Some(0));
+        assert_eq!(state.selected_row_index(), Some(1));
+        assert_eq!(state.waiting_count(), 1);
+    }
+
+    #[test]
+    fn preserves_selected_pane_across_reordering_and_clamps_on_exit() {
+        let mut state = AppState::from_agents(vec![
+            make_agent("%10", "alpha", 0, AgentKind::Claude, AgentStatus::Working),
+            make_agent("%20", "beta", 0, AgentKind::Agy, AgentStatus::Idle),
+        ]);
+
+        // Move selection to %20.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('j'))),
+            AppAction::SelectionChanged("%20".to_string())
+        );
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%20");
+
+        // %20 becomes Waiting and jumps to index 0; selection must follow %20.
+        let changed = state.apply_agents(vec![
+            make_agent("%10", "alpha", 0, AgentKind::Claude, AgentStatus::Working),
+            make_agent("%20", "beta", 0, AgentKind::Agy, AgentStatus::Waiting),
+        ]);
+        assert!(!changed);
+        assert_eq!(state.selected_index(), Some(0));
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%20");
+
+        // %20 exits; selection clamps cleanly to remaining %10 and reports change.
+        let changed = state.apply_agents(vec![make_agent(
+            "%10",
+            "alpha",
+            0,
+            AgentKind::Claude,
+            AgentStatus::Working,
+        )]);
+        assert!(changed);
+        assert_eq!(state.selected_index(), Some(0));
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%10");
+
+        // All panes exit; selection clears.
+        let changed = state.apply_agents(Vec::new());
+        assert!(changed);
+        assert_eq!(state.selected_index(), None);
+    }
+
+    #[test]
+    fn navigation_and_waiting_jump_wrap_around() {
+        let mut state = AppState::from_agents(vec![
+            make_agent("%1", "a", 0, AgentKind::Claude, AgentStatus::Waiting),
+            make_agent("%2", "a", 1, AgentKind::Claude, AgentStatus::Working),
+            make_agent("%3", "b", 0, AgentKind::Agy, AgentStatus::Waiting),
+            make_agent("%4", "c", 0, AgentKind::Agy, AgentStatus::Idle),
+        ]);
+        // Order: %1 (Waiting), %2 (Working), %3 (Waiting), %4 (Idle)
+
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
+        // Clamp at top
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('k'))),
+            AppAction::None
+        );
+
+        // Next waiting from %1 -> %3
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char(']'))),
+            AppAction::SelectionChanged("%3".to_string())
+        );
+        // Next waiting wraps %3 -> %1
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char(']'))),
+            AppAction::SelectionChanged("%1".to_string())
+        );
+        // Prev waiting wraps %1 -> %3
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('['))),
+            AppAction::SelectionChanged("%3".to_string())
+        );
+
+        // Down moves to %4, then clamps
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Down)),
+            AppAction::SelectionChanged("%4".to_string())
+        );
+        assert_eq!(state.handle_key_event(key(KeyCode::Down)), AppAction::None);
+        // Up moves back to %3
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Up)),
+            AppAction::SelectionChanged("%3".to_string())
+        );
+    }
+
+    #[test]
+    fn waiting_jump_sets_notice_when_none_waiting() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%1",
+            "a",
+            0,
+            AgentKind::Claude,
+            AgentStatus::Idle,
+        )]);
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char(']'))),
+            AppAction::None
+        );
+        assert_eq!(
+            state.notice(),
+            Some(&StatusNotice::Info("No waiting agents".to_string()))
+        );
+    }
+
+    #[test]
+    fn normal_mode_dispatches_approval_control_jump_tab_and_quit() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%42",
+            "jeesh",
+            1,
+            AgentKind::Claude,
+            AgentStatus::Waiting,
+        )]);
+
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('y'))),
+            AppAction::SendControlKey {
+                pane_id: "%42".to_string(),
+                key: ControlKey::Accept,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Enter)),
+            AppAction::SendControlKey {
+                pane_id: "%42".to_string(),
+                key: ControlKey::Accept,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('n'))),
+            AppAction::SendControlKey {
+                pane_id: "%42".to_string(),
+                key: ControlKey::Reject,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Esc)),
+            AppAction::SendControlKey {
+                pane_id: "%42".to_string(),
+                key: ControlKey::Reject,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(ctrl_key('c')),
+            AppAction::SendControlKey {
+                pane_id: "%42".to_string(),
+                key: ControlKey::Interrupt,
+            }
+        );
+        assert!(!state.full_width_preview());
+        assert_eq!(state.handle_key_event(key(KeyCode::Tab)), AppAction::None);
+        assert!(state.full_width_preview());
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('o'))),
+            AppAction::JumpToPane {
+                pane_id: "%42".to_string(),
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('q'))),
+            AppAction::Quit
+        );
+
+        // Release events are ignored.
+        let mut release = key(KeyCode::Char('q'));
+        release.kind = KeyEventKind::Release;
+        assert_eq!(state.handle_key_event(release), AppAction::None);
+    }
+
+    #[test]
+    fn prompt_mode_supports_utf8_editing_submission_and_cancel() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%9",
+            "jeesh",
+            0,
+            AgentKind::Agy,
+            AgentStatus::Idle,
+        )]);
+
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('i'))),
+            AppAction::None
+        );
+        assert_eq!(state.mode(), InputMode::Prompt);
+
+        for ch in ['h', 'i', ' ', '✓', '!'] {
+            assert_eq!(
+                state.handle_key_event(key(KeyCode::Char(ch))),
+                AppAction::None
+            );
+        }
+        assert_eq!(state.prompt_input(), "hi ✓!");
+        assert_eq!(state.prompt_cursor_chars(), 5);
+
+        // Move left twice, insert '?', backspace once
+        state.handle_key_event(key(KeyCode::Left));
+        state.handle_key_event(key(KeyCode::Left));
+        state.handle_key_event(key(KeyCode::Char('?')));
+        assert_eq!(state.prompt_input(), "hi ?✓!");
+        state.handle_key_event(key(KeyCode::Backspace));
+        assert_eq!(state.prompt_input(), "hi ✓!");
+
+        // Submit sends prompt and returns to Normal mode
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Enter)),
+            AppAction::SendPrompt {
+                pane_id: "%9".to_string(),
+                text: "hi ✓!".to_string(),
+            }
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(state.prompt_input(), "");
+        assert_eq!(state.prompt_cursor(), 0);
+
+        // Enter prompt mode again, type, and cancel with Esc
+        state.handle_key_event(key(KeyCode::Char('i')));
+        state.handle_key_event(key(KeyCode::Char('x')));
+        assert_eq!(state.handle_key_event(key(KeyCode::Esc)), AppAction::None);
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(state.prompt_input(), "");
+
+        // Submitting blank prompt does not send
+        state.handle_key_event(key(KeyCode::Char('i')));
+        state.handle_key_event(key(KeyCode::Char(' ')));
+        assert_eq!(state.handle_key_event(key(KeyCode::Enter)), AppAction::None);
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(
+            state.notice(),
+            Some(&StatusNotice::Info("Prompt is empty".to_string()))
+        );
+    }
+
+    #[test]
+    fn empty_state_handles_ctrl_c_as_quit_and_rejects_actions_gracefully() {
+        let mut state = AppState::new();
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('i'))),
+            AppAction::None
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('y'))),
+            AppAction::None
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('o'))),
+            AppAction::None
+        );
+        assert_eq!(state.handle_key_event(ctrl_key('c')), AppAction::Quit);
+    }
+}

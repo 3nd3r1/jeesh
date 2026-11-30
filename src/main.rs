@@ -1,4 +1,5 @@
 mod cli;
+mod tui;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
