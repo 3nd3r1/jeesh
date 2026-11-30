@@ -7,6 +7,7 @@ use cli::{Command, help_text, parse_args};
 use jeesh::discovery::{AgentInstance, discover_default_agents};
 use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
 use jeesh::state::StateStore;
+use jeesh::tmux::TmuxClient;
 use jeesh::{Error, NAME, VERSION};
 
 fn main() -> ExitCode {
@@ -39,10 +40,16 @@ fn run(command: Command) -> Result<(), Error> {
         }
         Command::Hook { event, agent, pane } => run_hook(&event, agent.as_deref(), pane.as_deref()),
         Command::List { json } => run_list(json),
+        Command::Capture { pane } => run_capture(&pane),
         Command::Tui => Err(Error::unimplemented("interactive TUI", "m-3")),
-        Command::Capture { .. } => Err(Error::unimplemented("`capture` command", "m-2")),
         Command::Send { .. } => Err(Error::unimplemented("`send` command", "m-2")),
     }
+}
+
+fn run_capture(pane: &str) -> Result<(), Error> {
+    let output = TmuxClient::ambient().capture_pane(pane)?;
+    print!("{output}");
+    Ok(())
 }
 
 fn run_hook(event: &str, agent: Option<&str>, pane: Option<&str>) -> Result<(), Error> {

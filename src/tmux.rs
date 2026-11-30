@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::agent::{AgentKind, PaneInfo};
+use crate::state::validate_pane_id;
 use crate::{Error, Result};
 
 /// Printable ASCII separator survives `LC_ALL=C` (where tmux replaces control chars
@@ -67,11 +68,7 @@ impl TmuxClient {
     /// Build the argument vector for `tmux list-panes -a`.
     #[must_use]
     pub fn list_panes_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        if let Some(socket) = &self.socket {
-            args.push("-L".to_string());
-            args.push(socket.clone());
-        }
+        let mut args = self.socket_prefix();
         args.extend([
             "list-panes".to_string(),
             "-a".to_string(),
@@ -79,6 +76,19 @@ impl TmuxClient {
             LIST_PANES_FORMAT.to_string(),
         ]);
         args
+    }
+
+    /// Build the argument vector for `tmux capture-pane -ep -t <pane_id>`.
+    pub fn capture_pane_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "capture-pane".to_string(),
+            "-ep".to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+        ]);
+        Ok(args)
     }
 
     /// Query all live panes across all sessions.
@@ -105,6 +115,24 @@ impl TmuxClient {
             .into_iter()
             .filter(|pane| pane.agent.is_some())
             .collect())
+    }
+
+    /// Capture the current ANSI-colored screen contents of `pane_id`.
+    pub fn capture_pane(&self, pane_id: &str) -> Result<String> {
+        let args = self.capture_pane_args(pane_id)?;
+        let output = self.command(&args).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn socket_prefix(&self) -> Vec<String> {
+        match &self.socket {
+            Some(socket) => vec!["-L".to_string(), socket.clone()],
+            None => Vec::new(),
+        }
     }
 
     fn command(&self, args: &[String]) -> Command {
@@ -203,6 +231,24 @@ mod tests {
                 LIST_PANES_FORMAT
             ]
         );
+    }
+
+    #[test]
+    fn builds_capture_pane_args_and_validates_pane_id() {
+        let ambient = TmuxClient::default();
+        assert_eq!(
+            ambient.capture_pane_args("%12").unwrap(),
+            vec!["capture-pane", "-ep", "-t", "%12"]
+        );
+
+        let isolated = TmuxClient::for_socket("jeesh-test-1", None);
+        assert_eq!(
+            isolated.capture_pane_args("%7").unwrap(),
+            vec!["-L", "jeesh-test-1", "capture-pane", "-ep", "-t", "%7"]
+        );
+
+        assert!(ambient.capture_pane_args("not-a-pane").is_err());
+        assert!(ambient.capture_pane_args("").is_err());
     }
 
     #[test]
