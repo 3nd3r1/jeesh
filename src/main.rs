@@ -43,7 +43,7 @@ fn run(command: Command) -> Result<(), Error> {
         Command::List { json } => run_list(json),
         Command::Capture { pane } => run_capture(&pane),
         Command::Send { pane, key, message } => run_send(&pane, key.as_deref(), message.as_deref()),
-        Command::Tui => Err(Error::unimplemented("interactive TUI", "m-3")),
+        Command::Tui => tui::run_tui(),
     }
 }
 

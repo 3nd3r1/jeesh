@@ -456,10 +456,7 @@ mod tests {
         );
 
         let mut state = AppState::from_agents(vec![agent2, agent1]);
-        state.set_preview(
-            "%37".to_string(),
-            "\x1b[32mGREEN_OK\x1b[0m plain text\n".to_string(),
-        );
+        state.set_preview("\x1b[32mGREEN_OK\x1b[0m plain text\n".to_string());
 
         let buf = render_to_buffer(&state, 110, 24);
         let text = buffer_text(&buf);
@@ -500,7 +497,7 @@ mod tests {
             AgentStatus::Working,
             "nix-work",
         )]);
-        state.set_preview("%10".to_string(), "wide preview line".to_string());
+        state.set_preview("wide preview line".to_string());
 
         state.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert!(state.full_width_preview());
@@ -531,7 +528,7 @@ mod tests {
         lines.push(String::new());
         lines.push(String::new());
         lines.push(String::new());
-        state.set_preview("%5".to_string(), lines.join("\n"));
+        state.set_preview(lines.join("\n"));
 
         // Height 14 -> main area 10 rows -> preview inner height 8 rows.
         let buf = render_to_buffer(&state, 90, 14);

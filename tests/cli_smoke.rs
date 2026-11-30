@@ -41,22 +41,18 @@ fn help_and_version_succeed() {
 }
 
 #[test]
-fn stubs_parse_and_report_unimplemented() {
-    let cases: &[(&[&str], &str)] = &[(&[], "interactive TUI")];
-
-    for (args, expected) in cases {
-        let output = jeesh().args(*args).output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(1),
-            "args {args:?} should exit with code 1"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(expected) && stderr.contains("not implemented yet"),
-            "unexpected stderr for {args:?}: {stderr}"
-        );
-    }
+fn tui_requires_interactive_tty() {
+    let output = jeesh().output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "default TUI without a TTY should exit with code 1"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("interactive TUI requires a terminal (TTY)"),
+        "unexpected stderr without TTY: {stderr}"
+    );
 }
 
 #[test]

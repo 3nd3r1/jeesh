@@ -1,4 +1,5 @@
-#[allow(dead_code)]
+pub mod app;
 pub mod state;
-#[allow(dead_code)]
 pub mod ui;
+
+pub use app::run_tui;

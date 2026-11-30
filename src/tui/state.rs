@@ -52,7 +52,6 @@ pub struct AppState {
     prompt_cursor: usize,
     full_width_preview: bool,
     preview: String,
-    preview_pane_id: Option<String>,
     notice: Option<StatusNotice>,
 }
 
@@ -74,11 +73,11 @@ impl AppState {
             prompt_cursor: 0,
             full_width_preview: false,
             preview: String::new(),
-            preview_pane_id: None,
             notice: None,
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn from_agents(agents: Vec<AgentInstance>) -> Self {
         let mut state = Self::new();
@@ -96,6 +95,7 @@ impl AppState {
         &self.rows
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn selected_index(&self) -> Option<usize> {
         self.selected
@@ -133,6 +133,7 @@ impl AppState {
         &self.prompt_input
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn prompt_cursor(&self) -> usize {
         self.prompt_cursor
@@ -155,22 +156,15 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn preview_pane_id(&self) -> Option<&str> {
-        self.preview_pane_id.as_deref()
-    }
-
-    #[must_use]
     pub fn notice(&self) -> Option<&StatusNotice> {
         self.notice.as_ref()
     }
 
-    pub fn set_preview(&mut self, pane_id: String, output: String) {
-        self.preview_pane_id = Some(pane_id);
+    pub fn set_preview(&mut self, output: String) {
         self.preview = output;
     }
 
     pub fn clear_preview(&mut self) {
-        self.preview_pane_id = None;
         self.preview.clear();
     }
 
