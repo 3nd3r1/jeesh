@@ -5,12 +5,15 @@ help: ## Show available targets
 
 check: lint test ## Run linters and unit tests
 
-lint: ## Run golangci-lint
-	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found; run inside nix-shell"; exit 1; }
-	golangci-lint run ./...
+lint: ## Run clippy and rustfmt check
+	@command -v cargo >/dev/null || { echo "cargo not found; run inside nix-shell"; exit 1; }
+	cargo fmt --all -- --check
+	cargo clippy --all-targets -- -D warnings
 
-fmt: ## Format Go files
-	golangci-lint fmt ./...
+fmt: ## Format Rust files
+	@command -v cargo >/dev/null || { echo "cargo not found; run inside nix-shell"; exit 1; }
+	cargo fmt --all
 
-test: ## Run Go unit tests
-	go test ./...
+test: ## Run Rust tests
+	@command -v cargo >/dev/null || { echo "cargo not found; run inside nix-shell"; exit 1; }
+	cargo test

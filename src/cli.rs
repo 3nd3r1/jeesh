@@ -1,0 +1,434 @@
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpTopic {
+    Root,
+    Hook,
+    List,
+    Capture,
+    Send,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Tui,
+    Hook {
+        event: String,
+        agent: Option<String>,
+        pane: Option<String>,
+    },
+    List {
+        json: bool,
+    },
+    Capture {
+        pane: String,
+    },
+    Send {
+        pane: String,
+        key: Option<String>,
+        message: Option<String>,
+    },
+    Help(HelpTopic),
+    Version,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub message: String,
+    pub topic: HelpTopic,
+}
+
+impl ParseError {
+    fn new(topic: HelpTopic, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            topic,
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+pub fn parse_args<I, S>(args: I) -> Result<Command, ParseError>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let args: Vec<String> = args.into_iter().map(Into::into).collect();
+    let Some((first, rest)) = args.split_first() else {
+        return Ok(Command::Tui);
+    };
+
+    match first.as_str() {
+        "-h" | "--help" => Ok(Command::Help(HelpTopic::Root)),
+        "-V" | "--version" => Ok(Command::Version),
+        "help" => parse_help(rest),
+        "hook" => parse_hook(rest),
+        "list" => parse_list(rest),
+        "capture" => parse_capture(rest),
+        "send" => parse_send(rest),
+        other => Err(ParseError::new(
+            HelpTopic::Root,
+            format!("unknown command or option: {other}"),
+        )),
+    }
+}
+
+fn parse_help(args: &[String]) -> Result<Command, ParseError> {
+    match args {
+        [] => Ok(Command::Help(HelpTopic::Root)),
+        [sub] => match sub.as_str() {
+            "hook" => Ok(Command::Help(HelpTopic::Hook)),
+            "list" => Ok(Command::Help(HelpTopic::List)),
+            "capture" => Ok(Command::Help(HelpTopic::Capture)),
+            "send" => Ok(Command::Help(HelpTopic::Send)),
+            other => Err(ParseError::new(
+                HelpTopic::Root,
+                format!("unknown help topic: {other}"),
+            )),
+        },
+        _ => Err(ParseError::new(
+            HelpTopic::Root,
+            "too many arguments for help",
+        )),
+    }
+}
+
+fn parse_hook(args: &[String]) -> Result<Command, ParseError> {
+    let mut event: Option<String> = None;
+    let mut agent: Option<String> = None;
+    let mut pane: Option<String> = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::Hook)),
+            "--agent" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| ParseError::new(HelpTopic::Hook, "missing value for --agent"))?;
+                agent = Some(value.clone());
+            }
+            "--pane" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| ParseError::new(HelpTopic::Hook, "missing value for --pane"))?;
+                pane = Some(value.clone());
+            }
+            flag if flag.starts_with('-') => {
+                return Err(ParseError::new(
+                    HelpTopic::Hook,
+                    format!("unknown option for hook: {flag}"),
+                ));
+            }
+            value => {
+                if event.is_some() {
+                    return Err(ParseError::new(
+                        HelpTopic::Hook,
+                        format!("unexpected extra argument for hook: {value}"),
+                    ));
+                }
+                event = Some(value.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    let event = event
+        .ok_or_else(|| ParseError::new(HelpTopic::Hook, "missing required <event> argument"))?;
+    Ok(Command::Hook { event, agent, pane })
+}
+
+fn parse_list(args: &[String]) -> Result<Command, ParseError> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::List)),
+            "--json" => json = true,
+            other => {
+                return Err(ParseError::new(
+                    HelpTopic::List,
+                    format!("unknown argument for list: {other}"),
+                ));
+            }
+        }
+    }
+    Ok(Command::List { json })
+}
+
+fn parse_capture(args: &[String]) -> Result<Command, ParseError> {
+    let mut pane: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::Capture)),
+            flag if flag.starts_with('-') => {
+                return Err(ParseError::new(
+                    HelpTopic::Capture,
+                    format!("unknown option for capture: {flag}"),
+                ));
+            }
+            value => {
+                if pane.is_some() {
+                    return Err(ParseError::new(
+                        HelpTopic::Capture,
+                        format!("unexpected extra argument for capture: {value}"),
+                    ));
+                }
+                pane = Some(value.to_string());
+            }
+        }
+    }
+
+    let pane = pane
+        .ok_or_else(|| ParseError::new(HelpTopic::Capture, "missing required <pane> argument"))?;
+    Ok(Command::Capture { pane })
+}
+
+fn parse_send(args: &[String]) -> Result<Command, ParseError> {
+    let mut pane: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut message_parts: Vec<String> = Vec::new();
+    let mut raw_args = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if !raw_args {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(Command::Help(HelpTopic::Send)),
+                "--" => {
+                    raw_args = true;
+                    i += 1;
+                    continue;
+                }
+                "--key" => {
+                    i += 1;
+                    let value = args.get(i).ok_or_else(|| {
+                        ParseError::new(HelpTopic::Send, "missing value for --key")
+                    })?;
+                    key = Some(value.clone());
+                    i += 1;
+                    continue;
+                }
+                flag if flag.starts_with('-') => {
+                    return Err(ParseError::new(
+                        HelpTopic::Send,
+                        format!("unknown option for send: {flag}"),
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        if pane.is_none() {
+            pane = Some(arg.clone());
+        } else {
+            message_parts.push(arg.clone());
+        }
+        i += 1;
+    }
+
+    let pane =
+        pane.ok_or_else(|| ParseError::new(HelpTopic::Send, "missing required <pane> argument"))?;
+
+    if key.is_some() && !message_parts.is_empty() {
+        return Err(ParseError::new(
+            HelpTopic::Send,
+            "cannot combine --key with prompt message arguments",
+        ));
+    }
+
+    let message = if message_parts.is_empty() {
+        None
+    } else {
+        Some(message_parts.join(" "))
+    };
+
+    Ok(Command::Send { pane, key, message })
+}
+
+pub fn help_text(topic: HelpTopic) -> &'static str {
+    match topic {
+        HelpTopic::Root => {
+            "\
+jeesh - tmux-native console for Claude Code and Antigravity CLI
+
+Usage:
+  jeesh [COMMAND]
+
+Commands:
+  hook <event>      Record an agent lifecycle hook event
+  list              List discovered live agent panes
+  capture <pane>    Capture live ANSI output from a target pane
+  send <pane>       Send a prompt or key to a target pane
+  help [command]    Show help for jeesh or a subcommand
+
+Options:
+  -h, --help        Print help
+  -V, --version     Print version
+
+Running `jeesh` with no command launches the interactive TUI."
+        }
+
+        HelpTopic::Hook => {
+            "\
+Record an agent lifecycle hook event
+
+Usage:
+  jeesh hook <event> [--agent <name>] [--pane <pane_id>]
+
+Options:
+  --agent <name>    Agent name (e.g. claude, agy)
+  --pane <pane_id>  Override $TMUX_PANE target pane ID
+  -h, --help        Print help"
+        }
+
+        HelpTopic::List => {
+            "\
+List discovered live agent panes
+
+Usage:
+  jeesh list [--json]
+
+Options:
+  --json            Emit machine-readable JSON
+  -h, --help        Print help"
+        }
+
+        HelpTopic::Capture => {
+            "\
+Capture live ANSI output from a target pane
+
+Usage:
+  jeesh capture <pane>
+
+Options:
+  -h, --help        Print help"
+        }
+
+        HelpTopic::Send => {
+            "\
+Send a prompt or control key to a target pane
+
+Usage:
+  jeesh send <pane> [--key <key> | <message>...]
+
+Options:
+  --key <key>       Send a tmux key (e.g. Enter, Escape, C-c)
+  -h, --help        Print help"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_args_defaults_to_tui() {
+        let cmd = parse_args::<_, &str>([]).unwrap();
+        assert_eq!(cmd, Command::Tui);
+    }
+
+    #[test]
+    fn parses_help_and_version_flags() {
+        assert_eq!(
+            parse_args(["--help"]).unwrap(),
+            Command::Help(HelpTopic::Root)
+        );
+        assert_eq!(parse_args(["-h"]).unwrap(), Command::Help(HelpTopic::Root));
+        assert_eq!(
+            parse_args(["help", "send"]).unwrap(),
+            Command::Help(HelpTopic::Send)
+        );
+        assert_eq!(parse_args(["--version"]).unwrap(), Command::Version);
+        assert_eq!(parse_args(["-V"]).unwrap(), Command::Version);
+    }
+
+    #[test]
+    fn parses_hook_subcommand() {
+        let cmd = parse_args(["hook", "Stop", "--agent", "claude", "--pane", "%10"]).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Hook {
+                event: "Stop".to_string(),
+                agent: Some("claude".to_string()),
+                pane: Some("%10".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn hook_requires_event() {
+        let err = parse_args(["hook"]).unwrap_err();
+        assert_eq!(err.topic, HelpTopic::Hook);
+        assert!(err.message.contains("<event>"));
+    }
+
+    #[test]
+    fn parses_list_subcommand() {
+        assert_eq!(parse_args(["list"]).unwrap(), Command::List { json: false });
+        assert_eq!(
+            parse_args(["list", "--json"]).unwrap(),
+            Command::List { json: true }
+        );
+    }
+
+    #[test]
+    fn parses_capture_subcommand() {
+        assert_eq!(
+            parse_args(["capture", "%42"]).unwrap(),
+            Command::Capture {
+                pane: "%42".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn parses_send_subcommand_variants() {
+        assert_eq!(
+            parse_args(["send", "%10", "hello", "world"]).unwrap(),
+            Command::Send {
+                pane: "%10".to_string(),
+                key: None,
+                message: Some("hello world".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_args(["send", "%10", "--key", "Enter"]).unwrap(),
+            Command::Send {
+                pane: "%10".to_string(),
+                key: Some("Enter".to_string()),
+                message: None,
+            }
+        );
+        assert_eq!(
+            parse_args(["send", "%10", "--", "--flag-like-text"]).unwrap(),
+            Command::Send {
+                pane: "%10".to_string(),
+                key: None,
+                message: Some("--flag-like-text".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn send_rejects_key_and_message_together() {
+        let err = parse_args(["send", "%10", "--key", "Enter", "hi"]).unwrap_err();
+        assert_eq!(err.topic, HelpTopic::Send);
+    }
+
+    #[test]
+    fn rejects_unknown_command() {
+        let err = parse_args(["bogus"]).unwrap_err();
+        assert_eq!(err.topic, HelpTopic::Root);
+    }
+}

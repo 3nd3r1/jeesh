@@ -1,6 +1,7 @@
 .direnv/
 result
 result-*
+/target/
 /dist/
 /bin/
 .env

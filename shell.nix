@@ -4,10 +4,12 @@
 
 pkgs.mkShell {
   buildInputs = with pkgs; [
-    go
-    golangci-lint
+    cargo
+    clippy
     gnumake
     nodejs_22
+    rustc
+    rustfmt
     tmux
   ];
 
