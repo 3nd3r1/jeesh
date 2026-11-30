@@ -9,19 +9,23 @@ use std::process::Command;
 use crate::agent::{AgentKind, PaneInfo};
 use crate::{Error, Result};
 
-/// ASCII Unit Separator (`0x1F`) avoids collisions with `|` or spaces in titles and paths.
-pub const FIELD_SEPARATOR: char = '\x1f';
+/// Printable ASCII separator survives `LC_ALL=C` (where tmux replaces control chars
+/// including `\t` and `\x1f` with `_`) and avoids collisions with `|` or spaces.
+pub const FIELD_SEPARATOR: &str = "::jeesh::";
 
 /// Format string passed to `tmux list-panes -a -F`.
+///
+/// `#{pane_title}` is placed last so `splitn(8, FIELD_SEPARATOR)` preserves arbitrary
+/// pane titles verbatim.
 pub const LIST_PANES_FORMAT: &str = concat!(
-    "#{pane_id}\x1f",
-    "#{session_name}\x1f",
-    "#{window_index}\x1f",
-    "#{window_name}\x1f",
-    "#{pane_current_command}\x1f",
-    "#{pane_current_path}\x1f",
-    "#{pane_title}\x1f",
-    "#{pane_pid}",
+    "#{pane_id}::jeesh::",
+    "#{session_name}::jeesh::",
+    "#{window_index}::jeesh::",
+    "#{window_name}::jeesh::",
+    "#{pane_current_command}::jeesh::",
+    "#{pane_pid}::jeesh::",
+    "#{pane_current_path}::jeesh::",
+    "#{pane_title}",
 );
 
 /// Optional environment variable to target a specific tmux socket (useful for tests).
@@ -130,7 +134,7 @@ pub fn parse_list_panes_output(stdout: &str) -> Result<Vec<PaneInfo>> {
 
 /// Parse a single formatted pane line from `tmux list-panes -a`.
 pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
-    let fields: Vec<&str> = line.split(FIELD_SEPARATOR).collect();
+    let fields: Vec<&str> = line.splitn(8, FIELD_SEPARATOR).collect();
     if fields.len() != 8 {
         return Err(Error::Parse(format!(
             "expected 8 fields in tmux pane row, got {}: {line:?}",
@@ -145,11 +149,11 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
         .map_err(|err| Error::Parse(format!("invalid window_index {:?}: {err}", fields[2])))?;
     let window_name = fields[3].to_string();
     let command = fields[4].to_string();
-    let cwd = fields[5].to_string();
-    let title = fields[6].to_string();
-    let pid = fields[7]
+    let pid = fields[5]
         .parse::<u32>()
-        .map_err(|err| Error::Parse(format!("invalid pane_pid {:?}: {err}", fields[7])))?;
+        .map_err(|err| Error::Parse(format!("invalid pane_pid {:?}: {err}", fields[5])))?;
+    let cwd = fields[6].to_string();
+    let title = fields[7].to_string();
     let agent = AgentKind::from_command(&command);
 
     Ok(PaneInfo {
@@ -202,11 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_panes_with_pipes_spaces_and_empty_titles() {
+    fn parses_panes_with_pipes_spaces_tabs_and_empty_titles() {
         let raw = format!(
-            "%12{s}keyboard{s}4{s}zsh{s}claude{s}/home/ender/my project{s}✳ fix | pipe & spaces{s}7636\n\
-             %7{s}jeesh{s}4{s}work{s}agy{s}/home/ender/coding/jeesh{s}{s}6770\n\
-             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}/home/ender/dotfiles{s}~/dotfiles{s}6559\n",
+            "%12{s}keyboard{s}4{s}zsh{s}claude{s}7636{s}/home/ender/my project{s}✳ fix | pipe\t& spaces\n\
+             %7{s}jeesh{s}4{s}work{s}agy{s}6770{s}/home/ender/coding/jeesh{s}\n\
+             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}6559{s}/home/ender/dotfiles{s}~/dotfiles\n",
             s = FIELD_SEPARATOR
         );
 
@@ -219,7 +223,7 @@ mod tests {
         assert_eq!(panes[0].window_name, "zsh");
         assert_eq!(panes[0].command, "claude");
         assert_eq!(panes[0].cwd, "/home/ender/my project");
-        assert_eq!(panes[0].title, "✳ fix | pipe & spaces");
+        assert_eq!(panes[0].title, "✳ fix | pipe\t& spaces");
         assert_eq!(panes[0].pid, 7636);
         assert_eq!(panes[0].agent, Some(AgentKind::Claude));
 
@@ -236,7 +240,7 @@ mod tests {
         assert!(parse_pane_line("too|few|fields").is_err());
 
         let bad_pid = format!(
-            "%1{s}main{s}0{s}w{s}agy{s}/tmp{s}t{s}not-a-pid",
+            "%1{s}main{s}0{s}w{s}agy{s}not-a-pid{s}/tmp{s}t",
             s = FIELD_SEPARATOR
         );
         assert!(parse_pane_line(&bad_pid).is_err());
