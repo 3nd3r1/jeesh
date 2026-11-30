@@ -85,15 +85,20 @@ Claude Code (`~/.claude/settings.json`):
 }
 ```
 
-Antigravity CLI (`~/.gemini/antigravity-cli/settings.json`):
+Antigravity CLI (`~/.gemini/config/hooks.json`):
 
 ```json
 {
-  "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "jeesh hook SessionStart --agent agy" }] }],
-    "PreInvocation": [{ "hooks": [{ "type": "command", "command": "jeesh hook PreInvocation --agent agy" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "jeesh hook PostToolUse --agent agy" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "jeesh hook Stop --agent agy --notify" }] }]
+  "jeesh": {
+    "SessionStart": [{ "type": "command", "command": "jeesh hook SessionStart --agent agy" }],
+    "PreInvocation": [{ "type": "command", "command": "jeesh hook PreInvocation --agent agy" }],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "jeesh hook PostToolUse --agent agy" }]
+      }
+    ],
+    "Stop": [{ "type": "command", "command": "jeesh hook Stop --agent agy --notify" }]
   }
 }
 ```

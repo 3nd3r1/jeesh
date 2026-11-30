@@ -1,9 +1,11 @@
 ---
 id: TASK-18
 title: Update README with verified agy hooks.json schema and dotfiles snippets
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@agy'
 created_date: '2026-11-30T14:49:00Z'
+updated_date: '2026-11-30T14:49:00Z'
 labels:
   - docs
   - hooks
@@ -25,6 +27,26 @@ Verifying agy customization docs showed global agy hooks live in ~/.gemini/confi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `README.md` documents the verified `~/.gemini/config/hooks.json` schema for `agy` (named `jeesh` hook, flat `SessionStart`/`PreInvocation`/`Stop`, matcher-wrapped `PostToolUse`) and the verified `~/.claude/settings.json` hook schema for Claude Code
-- [ ] #2 `README.md` stays concise, honest about what works vs caveats, and matches `jeesh` CLI flags and keybindings
+- [x] #1 `README.md` documents the verified `~/.gemini/config/hooks.json` schema for `agy` (named `jeesh` hook, flat `SessionStart`/`PreInvocation`/`Stop`, matcher-wrapped `PostToolUse`) and the verified `~/.claude/settings.json` hook schema for Claude Code
+- [x] #2 `README.md` stays concise, honest about what works vs caveats, and matches `jeesh` CLI flags and keybindings
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Replace the Antigravity CLI hook snippet in README.md with the verified ~/.gemini/config/hooks.json format (named jeesh hook, flat SessionStart/PreInvocation/Stop, matcher-wrapped PostToolUse).
+2. Verify README.md matches CLI flags, keybindings, and human-writing style.
+3. Finalize TASK-18 and commit.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Updated README.md with verified ~/.gemini/config/hooks.json format for agy (named jeesh hook, flat SessionStart/PreInvocation/Stop, matcher-wrapped PostToolUse) matching agy-customizations docs/hooks.md.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Updated README.md with the verified agy ~/.gemini/config/hooks.json schema alongside Claude Code settings.json hooks, keeping docs concise and accurate.
+<!-- SECTION:FINAL_SUMMARY:END -->
