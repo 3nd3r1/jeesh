@@ -1,29 +1,124 @@
-# jeesh
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo.png">
+    <img src="docs/assets/logo.png" alt="jeesh" width="360">
+  </picture>
+</p>
 
-A tmux-native console for viewing, prompting, and approving running Claude Code and Antigravity CLI (`agy`) instances from one place.
+<p align="center">A tmux-native console for viewing, prompting, approving, and spawning running Claude Code and Antigravity CLI (<code>agy</code>) instances from one popup.</p>
 
-Status: skeleton only. No application code exists yet. The design notes and open decisions live in [project.md](project.md) and [backlog/docs/doc-1 - Direction.md](backlog/docs/doc-1%20-%20Direction.md).
+## Demo
 
-## How it will work
+![jeesh popup showing session-grouped agents sorted waiting first, live ANSI pane preview, full-width toggle, prompt composer, and spawn modal](docs/assets/demo.gif)
 
-`jeesh` stays a guest in the existing tmux server. It never spawns a separate server, never nests PTYs, and never changes global `status-*` options or user tmux hooks.
+Run the self-contained demo on an isolated tmux socket without touching your live tmux sessions:
 
-It discovers live `claude` and `agy` panes across all open tmux sessions via `tmux list-panes -a`, enriches them with `~/.claude/sessions/*.json` and hook state in `$XDG_RUNTIME_DIR/jeesh/<pane_id>.json`, and previews their screen with `tmux capture-pane -ep`. Prompts go back through a named tmux buffer with bracketed paste (`paste-buffer -p`) and `Enter`, while approvals and interrupts use `tmux send-keys`.
+```sh
+./demo/run.sh
+```
 
-## Planned TUI flow
+The script builds `jeesh` if needed, starts three mock sessions (`api`, `web`, `infra`) with `claude` and `agy` panes, writes sample hook states, and tears everything down on exit.
 
-Run inside `tmux display-popup -E -w 90% -h 85% jeesh` or a standalone terminal:
+## Install
 
-1. Left pane lists live agents grouped by tmux session, with `waiting` agents sorted to the top.
-2. Right pane shows the live ANSI screen of the selected pane, with `Tab` to toggle full-width preview.
-3. Bottom bar sends prompts with `i`, while `y`/`n`/`C-c` send approvals or interrupts and `]`/`[` step through waiting agents.
-4. `o` jumps straight to the real tmux pane with `switch-client` and closes the popup.
+Run directly from the flake:
+
+```sh
+nix run github:3nd3r1/jeesh
+```
+
+Or add the flake as an input in NixOS / Home Manager and install `inputs.jeesh.packages.${pkgs.system}.default`.
+
+## Usage
+
+Open `jeesh` in a tmux popup over your existing server:
+
+```tmux
+bind a display-popup -E -w 90% -h 85% "jeesh"
+```
+
+`jeesh` stays a guest in tmux. It never spawns a competing tmux server, never nests PTYs, and never touches global `status-*` options or user tmux hooks.
+
+CLI subcommands for scripts and hooks:
+
+```sh
+jeesh list                  # aligned table of live claude and agy panes
+jeesh list --json           # machine-readable JSON snapshot
+jeesh capture %37           # raw ANSI capture of a target pane
+jeesh send %37 "run tests"  # bracketed-paste prompt + Enter
+jeesh send %37 --key accept # send accept, reject, interrupt, or any tmux key
+jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
+```
+
+## Keybindings
+
+| Key | Action |
+|---|---|
+| `j` / `k` or arrows | Select agent |
+| `]` / `[` | Jump to next or previous `waiting` agent |
+| `i` | Focus prompt bar (`Enter` sends, `Esc` cancels, `C-u` clears) |
+| `y` / `Enter` | Send `Enter` (accept) to selected pane |
+| `n` / `Esc` | Send `Escape` (reject) to selected pane |
+| `C-x` | Send `C-c` (interrupt) to selected pane |
+| `Tab` | Toggle full-width preview |
+| `N` | Open spawn picker to start a `claude` or `agy` window in a tmux session |
+| `o` | Jump to the real tmux pane (`switch-client`) and close popup |
+| `q` / `C-c` | Close popup |
+
+## Status hooks
+
+Without hooks configured, every pane still shows up with live output preview, prompting, approvals, and jumping, while its status badge stays a dim dot (`unknown`).
+
+Hook state is stored at `$XDG_RUNTIME_DIR/jeesh/<pane_id>.json` and pruned automatically when a pane exits. Pass `--notify` or set `JEESH_NOTIFY=1` to send desktop alerts via `notify-send` when a background pane transitions to `waiting` or `idle`. Running `jeesh hook` outside tmux is a no-op that prints `{}` and exits `0`.
+
+Claude Code (`~/.claude/settings.json`):
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "jeesh hook UserPromptSubmit" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "jeesh hook PreToolUse" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "jeesh hook Notification --notify" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "jeesh hook Stop --notify" }] }]
+  }
+}
+```
+
+Antigravity CLI (`~/.gemini/antigravity-cli/settings.json`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "jeesh hook SessionStart --agent agy" }] }],
+    "PreInvocation": [{ "hooks": [{ "type": "command", "command": "jeesh hook PreInvocation --agent agy" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "jeesh hook PostToolUse --agent agy" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "jeesh hook Stop --agent agy --notify" }] }]
+  }
+}
+```
+
+## What works
+
+- Discovery of live `claude` and `agy` panes across all tmux sessions via `tmux list-panes -a`.
+- Claude session name enrichment from `~/.claude/sessions/*.json` matched by tmux pane ID with PID fallback.
+- Live status badges (`waiting`, `working`, `idle`) from Claude Code and `agy` hooks, with stale file pruning and optional `notify-send` alerts for background panes.
+- Live ANSI preview via `tmux capture-pane -ep` polled every 300ms, anchored to recent bottom output, with `Tab` full-width mode.
+- Prompt delivery via named tmux buffer (`jeesh`) with bracketed paste (`paste-buffer -d -p`) and `Enter`, approval and interrupt keys via `send-keys`, pane spawning via `new-window`, and escape-hatch jump via `switch-client`.
+
+## Caveats
+
+- `capture-pane` renders at the target pane's actual column width. Long lines wrap when the split preview is narrower than the real window. Press `Tab` for full width or `o` to jump into the pane.
+- `agy` currently exposes `SessionStart`, `PreInvocation`, `PostToolUse`, and `Stop` hooks (no separate `Notification` hook), so `agy` panes report `working` and `idle` rather than `waiting`.
+- `send-keys` handles prompts, approvals, and interrupts, not interactive editor sessions inside an agent. Use `o` for heavy interactive work.
+- Home Manager dotfiles integration (`m-5`) is the remaining milestone in [backlog/docs/doc-1 - Direction.md](backlog/docs/doc-1%20-%20Direction.md).
 
 ## Development
 
 ```sh
-nix-shell
-backlog board
+nix-shell --run "make check"   # rustfmt, clippy, unit and isolated tmux tests
+nix flake check                # full sandboxed Nix build and test suite
+nix-shell --run "backlog board"
 ```
 
 ## License
