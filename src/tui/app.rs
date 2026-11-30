@@ -516,9 +516,9 @@ mod tests {
         }
         assert!(controller.state.preview().contains("AGY_READY"));
 
-        // Send Ctrl-C interrupt to agy pane via TUI key handling.
+        // Send Ctrl-X to interrupt agy pane via TUI key handling.
         assert_eq!(
-            controller.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            controller.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
             LoopControl::Continue
         );
         let trapped = wait_for_file_contains(&trap_log, "INTERRUPTED");

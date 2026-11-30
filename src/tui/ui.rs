@@ -8,13 +8,32 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
+};
 
 use super::state::{AppState, InputMode, ListRow, SpawnPickerState, StatusNotice};
 
-const NORMAL_HINTS: &str = "j/k select  ]/[ waiting  i prompt  y/Enter accept  n/Esc reject  C-c int  Tab full  N new  o jump  q quit";
-const PROMPT_HINTS: &str = "Enter send prompt  Esc cancel  C-u clear";
-const SPAWN_HINTS: &str = "j/k session  Tab/h/l agent  Enter spawn  Esc/q cancel";
+const NORMAL_HINTS: &[(&str, &str)] = &[
+    ("j/k", "select"),
+    ("i", "prompt"),
+    ("y", "accept"),
+    ("n", "reject"),
+    ("C-x", "stop"),
+    ("Tab", "full"),
+    ("N", "new"),
+    ("o", "jump"),
+    ("q", "quit"),
+];
+
+const PROMPT_HINTS: &[(&str, &str)] = &[("Enter", "send"), ("Esc", "cancel"), ("C-u", "clear")];
+
+const SPAWN_HINTS: &[(&str, &str)] = &[
+    ("j/k", "session"),
+    ("Tab", "agent"),
+    ("Enter", "spawn"),
+    ("Esc", "cancel"),
+];
 
 /// Concise human-readable agent label for prompt headers and status notices.
 #[must_use]
@@ -78,25 +97,36 @@ fn left_pane_width(total_width: u16) -> u16 {
     third.clamp(28, 44).min(total_width.saturating_sub(10))
 }
 
-fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let total = state.agents().len();
-    let waiting = state.waiting_count();
-    let title = if waiting > 0 {
-        format!(" Agents ({total} · {waiting} waiting) ")
-    } else {
-        format!(" Agents ({total}) ")
-    };
-
-    let border_style = if state.mode() == InputMode::Normal {
+fn panel_block(active: bool) -> Block<'static> {
+    let border_style = if active {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
     };
-
-    let block = Block::default()
+    Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(border_style)
-        .title(title);
+}
+
+fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let total = state.agents().len();
+    let waiting = state.waiting_count();
+
+    let mut title_spans = vec![
+        Span::styled(" Agents ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(format!("· {total} "), Style::default().fg(Color::Gray)),
+    ];
+    if waiting > 0 {
+        title_spans.push(Span::styled(
+            format!("· {waiting} waiting "),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    let block = panel_block(state.mode() == InputMode::Normal).title(Line::from(title_spans));
 
     if state.agents().is_empty() {
         let empty = Paragraph::new(vec![
@@ -107,11 +137,11 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "Start claude or agy in tmux,",
+                "Press N to launch an agent,",
                 Style::default().fg(Color::DarkGray),
             )),
             Line::from(Span::styled(
-                "or press q to close.",
+                "or q to close.",
                 Style::default().fg(Color::DarkGray),
             )),
         ])
@@ -149,15 +179,14 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'static> {
     let mut spans = vec![
         Span::styled(
-            format!("{session} "),
+            session.to_string(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!("({total})"), Style::default().fg(Color::DarkGray)),
+        Span::styled(format!(" · {total}"), Style::default().fg(Color::DarkGray)),
     ];
     if waiting > 0 {
-        spans.push(Span::raw(" "));
         spans.push(Span::styled(
-            format!("[{waiting} waiting]"),
+            format!(" · {waiting} waiting"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -171,32 +200,48 @@ fn format_agent_row(agent: &AgentInstance, selected: bool) -> Line<'static> {
     let window = format!(":{}", agent.window_index);
     let extra_name = distinct_display_name(agent);
 
-    if selected {
-        let mut text = format!("▸ {badge} {} {window}", agent.agent.as_str());
-        if let Some(name) = extra_name {
-            text.push(' ');
-            text.push_str(name);
-        }
-        return Line::from(Span::styled(
-            text,
-            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-        ));
-    }
+    let marker = if selected {
+        Span::styled(
+            "▎ ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("  ")
+    };
+
+    let text_style = if selected {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    let meta_style = if selected {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
 
     let mut spans = vec![
-        Span::raw("  "),
+        marker,
         Span::styled(badge, badge_style),
         Span::raw(" "),
-        Span::styled(
-            agent.agent.as_str().to_string(),
-            agent_kind_style(agent.agent),
-        ),
+        Span::styled(agent.agent.as_str().to_string(), text_style),
         Span::raw(" "),
-        Span::styled(window, Style::default().fg(Color::Gray)),
+        Span::styled(window, meta_style),
     ];
     if let Some(name) = extra_name {
         spans.push(Span::raw(" "));
-        spans.push(Span::raw(name.to_string()));
+        spans.push(Span::styled(
+            name.to_string(),
+            if selected {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            },
+        ));
     }
     Line::from(spans)
 }
@@ -215,34 +260,42 @@ fn status_indicator(status: AgentStatus) -> (&'static str, Style) {
     }
 }
 
-fn agent_kind_style(kind: AgentKind) -> Style {
-    match kind {
-        AgentKind::Claude => Style::default().fg(Color::Magenta),
-        AgentKind::Agy => Style::default().fg(Color::LightBlue),
-    }
-}
+fn format_preview_title(agent: &AgentInstance, full_width: bool) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        format!(" {}", agent.agent.as_str()),
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
 
-fn format_preview_title(agent: &AgentInstance, full_width: bool) -> String {
-    let mut parts = vec![agent.agent.as_str().to_string()];
     if agent.status != AgentStatus::Unknown {
-        parts.push(agent.status.as_str().to_string());
+        let (_, status_style) = status_indicator(agent.status);
+        spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            agent.status.as_str().to_string(),
+            status_style,
+        ));
     }
-    parts.push(format!("{}:{}", agent.tmux_session, agent.window_index));
+
+    spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+    spans.push(Span::styled(
+        format!("{}:{}", agent.tmux_session, agent.window_index),
+        Style::default().fg(Color::Gray),
+    ));
+
     if let Some(name) = distinct_display_name(agent) {
-        parts.push(name.to_string());
+        spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::raw(name.to_string()));
     }
-    let joined = parts.join(" · ");
+
     if full_width {
-        format!(" {joined} [full] ")
-    } else {
-        format!(" {joined} ")
+        spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled("full", Style::default().fg(Color::Cyan)));
     }
+    spans.push(Span::raw(" "));
+    Line::from(spans)
 }
 
 fn render_preview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+    let mut block = panel_block(state.full_width_preview() && state.mode() == InputMode::Normal);
 
     let Some(agent) = state.selected_agent() else {
         let paragraph = Paragraph::new(Line::from(Span::styled(
@@ -396,35 +449,18 @@ fn bottom_scroll_offset(text: &Text<'_>, width: u16, height: u16) -> u16 {
 
 fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let focused = state.mode() == InputMode::Prompt;
-    let border_style = if focused {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-
     let title = match (focused, state.selected_agent()) {
-        (true, Some(agent)) => {
-            format!(
-                " Prompt -> {} [Enter send · Esc cancel] ",
-                agent_target_label(agent)
-            )
-        }
-        (true, None) => " Prompt [Esc cancel] ".to_string(),
-        (false, Some(_)) => " Prompt (press i to type) ".to_string(),
-        (false, None) => " Prompt ".to_string(),
+        (true, Some(agent)) => format!(" Prompt · {} ", agent_target_label(agent)),
+        _ => " Prompt ".to_string(),
     };
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(border_style)
-        .title(title);
+    let block = panel_block(focused).title(title);
 
     let inner = block.inner(area);
     let (content, cursor_pos) = if focused {
-        let prefix = "> ";
-        let avail = usize::from(inner.width).saturating_sub(prefix.len());
+        let prefix = "› ";
+        let prefix_chars = 2usize;
+        let avail = usize::from(inner.width).saturating_sub(prefix_chars);
         let cursor_chars = state.prompt_cursor_chars();
         let scroll_chars = if avail == 0 {
             0
@@ -444,16 +480,13 @@ fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         let cursor_offset = (cursor_chars - scroll_chars).min(avail);
         let cursor_x = inner
             .x
-            .saturating_add(u16::try_from(prefix.len() + cursor_offset).unwrap_or(0))
+            .saturating_add(u16::try_from(prefix_chars + cursor_offset).unwrap_or(0))
             .min(inner.x.saturating_add(inner.width.saturating_sub(1)));
         (line, Some(Position::new(cursor_x, inner.y)))
     } else if let Some(agent) = state.selected_agent() {
         (
             Line::from(Span::styled(
-                format!(
-                    "Press i to send a prompt to {}...",
-                    agent_target_label(agent)
-                ),
+                format!("Press i to prompt {}...", agent_target_label(agent)),
                 Style::default().fg(Color::DarkGray),
             )),
             None,
@@ -479,24 +512,51 @@ fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 
 fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let line = match state.notice() {
-        Some(StatusNotice::Error(msg)) => Line::from(Span::styled(
-            format!("Error: {msg}"),
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        )),
+        Some(StatusNotice::Error(msg)) => Line::from(vec![
+            Span::styled(
+                "Error ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(msg.as_str(), Style::default().fg(Color::Red)),
+        ]),
         Some(StatusNotice::Info(msg)) => Line::from(Span::styled(
             msg.as_str(),
             Style::default().fg(Color::Yellow),
         )),
-        None => {
-            let hints = match state.mode() {
-                InputMode::Normal => NORMAL_HINTS,
-                InputMode::Prompt => PROMPT_HINTS,
-                InputMode::Spawn => SPAWN_HINTS,
-            };
-            Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray)))
-        }
+        None => match state.mode() {
+            InputMode::Normal => {
+                if state.waiting_count() > 0 {
+                    let mut hints = Vec::with_capacity(NORMAL_HINTS.len() + 1);
+                    hints.push(("]", "next wait"));
+                    hints.extend_from_slice(NORMAL_HINTS);
+                    format_hint_bar(&hints)
+                } else {
+                    format_hint_bar(NORMAL_HINTS)
+                }
+            }
+            InputMode::Prompt => format_hint_bar(PROMPT_HINTS),
+            InputMode::Spawn => format_hint_bar(SPAWN_HINTS),
+        },
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn format_hint_bar(pairs: &[(&str, &str)]) -> Line<'static> {
+    let key_style = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let label_style = Style::default().fg(Color::Gray);
+
+    let mut spans = Vec::with_capacity(pairs.len() * 4);
+    for (idx, (key, label)) in pairs.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled((*key).to_string(), key_style));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled((*label).to_string(), label_style));
+    }
+    Line::from(spans)
 }
 
 fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPickerState) {
@@ -509,18 +569,10 @@ fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPick
 
     frame.render_widget(Clear, area);
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )
-        .title(" Spawn Agent ")
-        .title_bottom(Line::from(Span::styled(
-            " Enter spawn · Tab agent · Esc cancel ",
-            Style::default().fg(Color::DarkGray),
-        )));
+    let block = panel_block(true).title(Line::from(Span::styled(
+        " Spawn Agent ",
+        Style::default().add_modifier(Modifier::BOLD),
+    )));
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -538,28 +590,33 @@ fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPick
         ])
         .split(inner);
 
-    let claude_style = if picker.agent == AgentKind::Claude {
-        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    let active_pill = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let inactive_pill = Style::default().fg(Color::DarkGray);
+
+    let claude_span = if picker.agent == AgentKind::Claude {
+        Span::styled("● claude", active_pill)
     } else {
-        Style::default().fg(Color::Magenta)
+        Span::styled("○ claude", inactive_pill)
     };
-    let agy_style = if picker.agent == AgentKind::Agy {
-        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    let agy_span = if picker.agent == AgentKind::Agy {
+        Span::styled("● agy", active_pill)
     } else {
-        Style::default().fg(Color::LightBlue)
+        Span::styled("○ agy", inactive_pill)
     };
 
     let agent_line = Line::from(vec![
-        Span::styled("Agent: ", Style::default().add_modifier(Modifier::BOLD)),
-        Span::styled(" claude ", claude_style),
-        Span::raw("  "),
-        Span::styled(" agy ", agy_style),
+        Span::styled("Agent    ", Style::default().fg(Color::Gray)),
+        claude_span,
+        Span::raw("   "),
+        agy_span,
     ]);
     frame.render_widget(Paragraph::new(agent_line), chunks[0]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "Session:",
-            Style::default().add_modifier(Modifier::BOLD),
+            "Session",
+            Style::default().fg(Color::Gray),
         ))),
         chunks[1],
     );
@@ -570,27 +627,32 @@ fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPick
         .enumerate()
         .map(|(idx, session)| {
             let selected = idx == picker.selected_session;
-            if selected {
-                let text = if session.path.is_empty() {
-                    format!("▸ {}", session.name)
-                } else {
-                    format!("▸ {}  {}", session.name, session.path)
-                };
-                ListItem::new(Line::from(Span::styled(
-                    text,
-                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-                )))
+            let marker = if selected {
+                Span::styled(
+                    "▎ ",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                let mut spans = vec![Span::raw(format!("  {}", session.name))];
-                if !session.path.is_empty() {
-                    spans.push(Span::raw("  "));
-                    spans.push(Span::styled(
-                        session.path.clone(),
-                        Style::default().fg(Color::DarkGray),
-                    ));
-                }
-                ListItem::new(Line::from(spans))
+                Span::raw("  ")
+            };
+            let name_style = if selected {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![marker, Span::styled(session.name.clone(), name_style)];
+            if !session.path.is_empty() {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(
+                    session.path.clone(),
+                    Style::default().fg(Color::DarkGray),
+                ));
             }
+            ListItem::new(Line::from(spans))
         })
         .collect();
 
@@ -662,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_clean_deduplicated_list_without_raw_pane_ids_or_unknown_clutter() {
+    fn renders_clean_deduplicated_list_styled_footer_and_ansi_colors() {
         let mut agent1 = make_agent(
             "%37",
             "keyboard",
@@ -687,32 +749,45 @@ mod tests {
         let buf = render_to_buffer(&state, 110, 24);
         let text = buffer_text(&buf);
 
-        assert!(text.contains("Agents (2 · 1 waiting)"));
-        assert!(text.contains("keyboard (1) [1 waiting]"));
-        assert!(text.contains("jeesh (1)"));
-        assert!(text.contains("▸ ● wait claude :4 keyboard-6c"));
+        assert!(text.contains("Agents · 2 · 1 waiting"));
+        assert!(text.contains("keyboard · 1 · 1 waiting"));
+        assert!(text.contains("jeesh · 1"));
+        assert!(text.contains("▎ ● wait claude :4 keyboard-6c"));
         assert!(text.contains("· agy :4"));
         assert!(text.contains("claude · waiting · keyboard:4 · keyboard-6c"));
         assert!(text.contains("Approve bash?"));
         assert!(text.contains("GREEN_OK plain text"));
-        assert!(text.contains("Press i to send a prompt to keyboard:4 (keyboard-6c)..."));
+        assert!(text.contains("Press i to prompt keyboard:4 (keyboard-6c)..."));
 
-        // No raw pane IDs, noisy `unknown` text, or duplicated `agy :4 agy`.
+        // No raw pane IDs, noisy `unknown` text, or square-bracket UI clutter.
         assert!(!text.contains("%37"), "raw pane id leaked:\n{text}");
         assert!(!text.contains("%7"), "raw pane id leaked:\n{text}");
         assert!(!text.contains("unknown"), "noisy unknown leaked:\n{text}");
         assert!(!text.contains("agy :4 agy"), "duplicate agy label:\n{text}");
+        assert!(!text.contains('['), "stray bracket in UI:\n{text}");
 
-        // Selected row uses uniform REVERSED highlight with no DarkGray-on-DarkGray clash.
-        let selected_marker = (0..buf.area().height).find_map(|y| {
+        // Selected row uses crisp cyan left-bar marker without DarkGray bg clash.
+        let marker_cell = (0..buf.area().height).find_map(|y| {
             (0..buf.area().width).find_map(|x| {
                 let cell = &buf[(x, y)];
-                (cell.symbol() == "▸").then_some(cell)
+                (cell.symbol() == "▎").then_some(cell)
             })
         });
-        let cell = selected_marker.expect("expected selected marker ▸");
-        assert!(cell.modifier.contains(Modifier::REVERSED));
+        let cell = marker_cell.expect("expected selected marker ▎");
+        assert_eq!(cell.fg, Color::Cyan);
         assert_ne!(cell.bg, Color::DarkGray);
+
+        // Footer styles keys (Cyan+Bold) differently from labels (Gray).
+        let footer_y = buf.area().height - 1;
+        let has_cyan_key = (0..buf.area().width).any(|x| {
+            buf[(x, footer_y)].fg == Color::Cyan
+                && buf[(x, footer_y)].modifier.contains(Modifier::BOLD)
+        });
+        let has_gray_label = (0..buf.area().width).any(|x| buf[(x, footer_y)].fg == Color::Gray);
+        assert!(
+            has_cyan_key && has_gray_label,
+            "expected two-tone footer hints"
+        );
 
         // Verify ANSI green color was preserved on the cell containing 'G' of GREEN_OK.
         let green_cell = (0..buf.area().height).find_map(|y| {
@@ -771,8 +846,8 @@ mod tests {
 
         let buf = render_to_buffer(&state, 100, 20);
         let text = buffer_text(&buf);
-        assert!(!text.contains("Agents (1)"));
-        assert!(text.contains("[full]"));
+        assert!(!text.contains("Agents · 1"));
+        assert!(text.contains("· full"));
         assert!(text.contains("wide preview line"));
     }
 
@@ -826,14 +901,14 @@ mod tests {
 
         let buf = render_to_buffer(&state, 100, 18);
         let text = buffer_text(&buf);
-        assert!(text.contains("Prompt -> jeesh:3 (main) [Enter send · Esc cancel]"));
-        assert!(text.contains("> run tests"));
-        assert!(text.contains("Enter send prompt"));
+        assert!(text.contains("Prompt · jeesh:3 (main)"));
+        assert!(text.contains("› run tests"));
+        assert!(text.contains("Enter send"));
 
         state.set_error("pane not found");
         let buf_err = render_to_buffer(&state, 100, 18);
         let text_err = buffer_text(&buf_err);
-        assert!(text_err.contains("Error: pane not found"));
+        assert!(text_err.contains("Error pane not found"));
     }
 
     #[test]
@@ -841,9 +916,9 @@ mod tests {
         let state = AppState::new();
         let buf = render_to_buffer(&state, 90, 18);
         let text = buffer_text(&buf);
-        assert!(text.contains("Agents (0)"));
+        assert!(text.contains("Agents · 0"));
         assert!(text.contains("No live agent panes."));
-        assert!(text.contains("Start claude or agy in tmux,"));
+        assert!(text.contains("Press N to launch an agent,"));
         assert!(text.contains("Select an agent to view live pane output."));
     }
 
@@ -866,9 +941,9 @@ mod tests {
         let buf = render_to_buffer(&state, 100, 22);
         let text = buffer_text(&buf);
         assert!(text.contains("Spawn Agent"));
-        assert!(text.contains("claude"));
-        assert!(text.contains("agy"));
-        assert!(text.contains("▸ dotfiles"));
+        assert!(text.contains("● claude"));
+        assert!(text.contains("○ agy"));
+        assert!(text.contains("▎ dotfiles"));
         assert!(text.contains("jeesh"));
         assert!(text.contains("j/k session"));
     }

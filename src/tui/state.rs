@@ -305,15 +305,9 @@ impl AppState {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         match key.code {
-            KeyCode::Char('c') if ctrl && !is_repeat => {
-                if let Some(pane_id) = self.selected_pane_id() {
-                    AppAction::SendControlKey {
-                        pane_id,
-                        key: ControlKey::Interrupt,
-                    }
-                } else {
-                    AppAction::Quit
-                }
+            KeyCode::Char('c') if ctrl && !is_repeat => AppAction::Quit,
+            KeyCode::Char('x') if ctrl && !is_repeat => {
+                self.dispatch_control_key(ControlKey::Interrupt)
             }
             KeyCode::Char('q') if !ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
@@ -908,12 +902,13 @@ mod tests {
             }
         );
         assert_eq!(
-            state.handle_key_event(ctrl_key('c')),
+            state.handle_key_event(ctrl_key('x')),
             AppAction::SendControlKey {
                 pane_id: "%42".to_string(),
                 key: ControlKey::Interrupt,
             }
         );
+        assert_eq!(state.handle_key_event(ctrl_key('c')), AppAction::Quit);
         assert!(!state.full_width_preview());
         assert_eq!(state.handle_key_event(key(KeyCode::Tab)), AppAction::None);
         assert!(state.full_width_preview());
