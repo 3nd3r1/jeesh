@@ -16,6 +16,7 @@ pub enum Command {
         event: String,
         agent: Option<String>,
         pane: Option<String>,
+        notify: bool,
     },
     List {
         json: bool,
@@ -104,11 +105,13 @@ fn parse_hook(args: &[String]) -> Result<Command, ParseError> {
     let mut event: Option<String> = None;
     let mut agent: Option<String> = None;
     let mut pane: Option<String> = None;
+    let mut notify = false;
     let mut i = 0;
 
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Ok(Command::Help(HelpTopic::Hook)),
+            "--notify" => notify = true,
             "--agent" => {
                 i += 1;
                 let value = args
@@ -144,7 +147,12 @@ fn parse_hook(args: &[String]) -> Result<Command, ParseError> {
 
     let event = event
         .ok_or_else(|| ParseError::new(HelpTopic::Hook, "missing required <event> argument"))?;
-    Ok(Command::Hook { event, agent, pane })
+    Ok(Command::Hook {
+        event,
+        agent,
+        pane,
+        notify,
+    })
 }
 
 fn parse_list(args: &[String]) -> Result<Command, ParseError> {
@@ -283,11 +291,12 @@ Running `jeesh` with no command launches the interactive TUI."
 Record an agent lifecycle hook event
 
 Usage:
-  jeesh hook <event> [--agent <name>] [--pane <pane_id>]
+  jeesh hook <event> [--agent <name>] [--pane <pane_id>] [--notify]
 
 Options:
   --agent <name>    Agent name (e.g. claude, agy)
   --pane <pane_id>  Override $TMUX_PANE target pane ID
+  --notify          Send a desktop notification via notify-send on background waiting/idle transitions (or set JEESH_NOTIFY=1)
   -h, --help        Print help"
         }
 
@@ -357,13 +366,17 @@ mod tests {
 
     #[test]
     fn parses_hook_subcommand() {
-        let cmd = parse_args(["hook", "Stop", "--agent", "claude", "--pane", "%10"]).unwrap();
+        let cmd = parse_args([
+            "hook", "Stop", "--agent", "claude", "--pane", "%10", "--notify",
+        ])
+        .unwrap();
         assert_eq!(
             cmd,
             Command::Hook {
                 event: "Stop".to_string(),
                 agent: Some("claude".to_string()),
                 pane: Some("%10".to_string()),
+                notify: true,
             }
         );
     }

@@ -7,6 +7,10 @@ use std::process::ExitCode;
 use cli::{Command, help_text, parse_args};
 use jeesh::discovery::{AgentInstance, discover_default_agents};
 use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
+use jeesh::notify::{
+    NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus, notify_enabled,
+    should_notify_transition,
+};
 use jeesh::state::StateStore;
 use jeesh::tmux::TmuxClient;
 use jeesh::{Error, NAME, VERSION};
@@ -39,7 +43,12 @@ fn run(command: Command) -> Result<(), Error> {
             println!("{NAME} {VERSION}");
             Ok(())
         }
-        Command::Hook { event, agent, pane } => run_hook(&event, agent.as_deref(), pane.as_deref()),
+        Command::Hook {
+            event,
+            agent,
+            pane,
+            notify,
+        } => run_hook(&event, agent.as_deref(), pane.as_deref(), notify),
         Command::List { json } => run_list(json),
         Command::Capture { pane } => run_capture(&pane),
         Command::Send { pane, key, message } => run_send(&pane, key.as_deref(), message.as_deref()),
@@ -90,7 +99,12 @@ fn strip_single_trailing_newline(input: &str) -> &str {
         .unwrap_or(input)
 }
 
-fn run_hook(event: &str, agent: Option<&str>, pane: Option<&str>) -> Result<(), Error> {
+fn run_hook(
+    event: &str,
+    agent: Option<&str>,
+    pane: Option<&str>,
+    notify_flag: bool,
+) -> Result<(), Error> {
     let resolved_pane = pane
         .map(ToOwned::to_owned)
         .or_else(|| std::env::var("TMUX_PANE").ok())
@@ -105,7 +119,20 @@ fn run_hook(event: &str, agent: Option<&str>, pane: Option<&str>) -> Result<(), 
 
     let stdin_json = read_optional_stdin()?;
     let state = build_hook_state(event, &pane_id, agent, stdin_json.as_deref())?;
-    StateStore::default_runtime().write(&state)?;
+    let store = StateStore::default_runtime();
+    let prev_status = store.read(&pane_id).ok().flatten().map(|s| s.status);
+    store.write(&state)?;
+
+    let env_notify = std::env::var(NOTIFY_ENV).ok();
+    if notify_enabled(notify_flag, env_notify.as_deref())
+        && should_notify_transition(prev_status, state.status)
+    {
+        let activity = TmuxClient::ambient().pane_activity(&pane_id).ok();
+        if !is_suppressed_by_focus(activity.as_ref()) {
+            let notification = build_notification(&state, activity.as_ref());
+            dispatch_notify_send(&notification);
+        }
+    }
 
     println!("{PASSIVE_HOOK_RESPONSE}");
     Ok(())

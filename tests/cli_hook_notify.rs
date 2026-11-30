@@ -1,0 +1,187 @@
+mod common;
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use common::TestTmux;
+use jeesh::tmux::TMUX_SOCKET_ENV;
+
+fn jeesh() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_jeesh"))
+}
+
+fn write_fake_notify_send(bin_dir: &Path, log_file: &Path) {
+    fs::create_dir_all(bin_dir).unwrap();
+    let script = bin_dir.join("notify-send");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).unwrap();
+}
+
+fn run_hook_with_stdin(
+    args: &[&str],
+    stdin_payload: &str,
+    runtime_dir: &Path,
+    path_env: &str,
+    tmux: Option<&TestTmux>,
+    jeesh_notify: Option<&str>,
+) -> std::process::Output {
+    let mut cmd = jeesh();
+    cmd.args(args)
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("PATH", path_env)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(tmux) = tmux {
+        cmd.env(TMUX_SOCKET_ENV, tmux.socket())
+            .env("TMUX_TMPDIR", tmux.tmpdir());
+    } else {
+        cmd.env_remove(TMUX_SOCKET_ENV);
+    }
+
+    match jeesh_notify {
+        Some(val) => {
+            cmd.env("JEESH_NOTIFY", val);
+        }
+        None => {
+            cmd.env_remove("JEESH_NOTIFY");
+        }
+    }
+
+    let mut child = cmd.spawn().unwrap();
+    if !stdin_payload.is_empty() {
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stdin_payload.as_bytes())
+            .unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
+    let tmux = TestTmux::start();
+    let pane = tmux.new_session("alerts", "sleep 300");
+    let runtime_dir = tmux.tmpdir().join("runtime");
+    let bin_dir = tmux.tmpdir().join("bin");
+    let log_file = tmux.tmpdir().join("notify.log");
+    write_fake_notify_send(&bin_dir, &log_file);
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let path_with_fake = format!("{}:{orig_path}", bin_dir.display());
+
+    // 1. Default off (no --notify, no JEESH_NOTIFY): no notification sent.
+    let out = run_hook_with_stdin(
+        &["hook", "Notification", "--pane", &pane],
+        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        &runtime_dir,
+        &path_with_fake,
+        Some(&tmux),
+        None,
+    );
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert!(!log_file.exists());
+
+    // 2. Working -> Waiting with --notify fires once with resolved `alerts:0` target.
+    let out = run_hook_with_stdin(
+        &["hook", "PreToolUse", "--pane", &pane, "--notify"],
+        r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#,
+        &runtime_dir,
+        &path_with_fake,
+        Some(&tmux),
+        None,
+    );
+    assert!(out.status.success());
+    assert!(!log_file.exists(), "working status should not notify");
+
+    let out = run_hook_with_stdin(
+        &["hook", "Notification", "--pane", &pane, "--notify"],
+        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        &runtime_dir,
+        &path_with_fake,
+        Some(&tmux),
+        None,
+    );
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+
+    // 3. Repeated Waiting transition is deduplicated.
+    let out = run_hook_with_stdin(
+        &["hook", "Notification", "--pane", &pane, "--notify"],
+        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        &runtime_dir,
+        &path_with_fake,
+        Some(&tmux),
+        None,
+    );
+    assert!(out.status.success());
+
+    // 4. Waiting -> Idle with JEESH_NOTIFY=1 fires idle notification.
+    let out = run_hook_with_stdin(
+        &["hook", "Stop", "--pane", &pane],
+        r#"{"hookEventName":"Stop","terminationReason":"completed"}"#,
+        &runtime_dir,
+        &path_with_fake,
+        Some(&tmux),
+        Some("1"),
+    );
+    assert!(out.status.success());
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected exactly 2 notifications (waiting + idle), got:\n{log}"
+    );
+    assert!(lines[0].contains("-a jeesh -u normal jeesh: claude waiting alerts:0 — Approve bash?"));
+    assert!(lines[1].contains("-a jeesh -u low jeesh: agy idle alerts:0 — completed"));
+}
+
+#[test]
+fn hook_notify_degrades_gracefully_when_notify_send_and_tmux_missing() {
+    let dir = std::env::temp_dir().join(format!("jeesh-notify-fallback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let runtime_dir = dir.join("runtime");
+    let empty_bin = dir.join("empty-bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    // Empty PATH means neither `notify-send` nor `tmux` can be spawned.
+    let out = run_hook_with_stdin(
+        &[
+            "hook", "Stop", "--agent", "agy", "--pane", "%77", "--notify",
+        ],
+        r#"{"hookEventName":"Stop"}"#,
+        &runtime_dir,
+        empty_bin.to_str().unwrap(),
+        None,
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert!(runtime_dir.join("jeesh/%77.json").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}

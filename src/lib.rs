@@ -7,6 +7,7 @@ pub mod agent;
 pub mod claude;
 pub mod discovery;
 pub mod hook;
+pub mod notify;
 pub mod state;
 pub mod tmux;
 

@@ -90,11 +90,37 @@ pub const LIST_PANES_FORMAT: &str = concat!(
 /// Format string passed to `tmux list-sessions -F`.
 pub const LIST_SESSIONS_FORMAT: &str = "#{session_name}::jeesh::#{session_path}";
 
+/// Format string passed to `tmux display-message -p -t <pane_id>` to inspect whether
+/// a pane is currently focused by an attached tmux client and resolve its session/window.
+pub const PANE_ACTIVITY_FORMAT: &str = concat!(
+    "#{session_name}::jeesh::",
+    "#{window_index}::jeesh::",
+    "#{session_attached}::jeesh::",
+    "#{window_active}::jeesh::",
+    "#{pane_active}",
+);
+
 /// Summary metadata for an existing tmux session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
     pub name: String,
     pub path: String,
+}
+
+/// Active/attached visibility metadata for a single tmux pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneActivity {
+    pub session_name: String,
+    pub window_index: u32,
+    pub is_active_attached: bool,
+}
+
+impl PaneActivity {
+    /// Compact `session:window` target string for user-facing alerts.
+    #[must_use]
+    pub fn target(&self) -> String {
+        format!("{}:{}", self.session_name, self.window_index)
+    }
 }
 
 /// Validate a tmux session name before passing it as a target to `tmux new-window`.
@@ -313,6 +339,33 @@ impl TmuxClient {
         self.spawn_window(session, agent.as_str())
     }
 
+    /// Build the argument vector for `tmux display-message -p -t <pane_id> <PANE_ACTIVITY_FORMAT>`.
+    pub fn pane_activity_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "display-message".to_string(),
+            "-p".to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+            PANE_ACTIVITY_FORMAT.to_string(),
+        ]);
+        Ok(args)
+    }
+
+    /// Inspect a single pane's session/window and whether an attached client is
+    /// currently focused on it.
+    pub fn pane_activity(&self, pane_id: &str) -> Result<PaneActivity> {
+        let args = self.pane_activity_args(pane_id)?;
+        let output = self.command(&args).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_pane_activity_line(stdout.trim())
+    }
+
     /// Query all live panes across all sessions.
     ///
     /// Returns an empty vector when no tmux server is currently running.
@@ -435,6 +488,29 @@ impl TmuxClient {
         cmd.args(args);
         cmd
     }
+}
+
+/// Parse the stdout of `tmux display-message -p -t <pane_id> <PANE_ACTIVITY_FORMAT>`.
+pub fn parse_pane_activity_line(line: &str) -> Result<PaneActivity> {
+    let fields: Vec<&str> = line.splitn(5, FIELD_SEPARATOR).collect();
+    if fields.len() != 5 {
+        return Err(Error::Parse(format!(
+            "expected 5 fields in tmux pane activity row, got {}: {line:?}",
+            fields.len()
+        )));
+    }
+    let session_name = fields[0].to_string();
+    let window_index = fields[1]
+        .parse::<u32>()
+        .map_err(|err| Error::Parse(format!("invalid window_index {:?}: {err}", fields[1])))?;
+    let session_attached = fields[2].parse::<u32>().unwrap_or(0);
+    let window_active = fields[3] == "1";
+    let pane_active = fields[4] == "1";
+    Ok(PaneActivity {
+        session_name,
+        window_index,
+        is_active_attached: session_attached > 0 && window_active && pane_active,
+    })
 }
 
 /// Parse the stdout of `tmux list-sessions -F <LIST_SESSIONS_FORMAT>`.
@@ -743,5 +819,24 @@ mod tests {
         assert!(ambient.new_window_args("bad.name", "claude").is_err());
         assert!(ambient.new_window_args("-flag", "claude").is_err());
         assert!(ambient.new_window_args("jeesh", "   ").is_err());
+    }
+
+    #[test]
+    fn parses_pane_activity_attached_and_background_states() {
+        let s = FIELD_SEPARATOR;
+        let focused = parse_pane_activity_line(&format!("keyboard{s}4{s}1{s}1{s}1")).unwrap();
+        assert_eq!(focused.target(), "keyboard:4");
+        assert!(focused.is_active_attached);
+
+        let detached = parse_pane_activity_line(&format!("keyboard{s}4{s}0{s}1{s}1")).unwrap();
+        assert!(!detached.is_active_attached);
+
+        let bg_window = parse_pane_activity_line(&format!("keyboard{s}2{s}1{s}0{s}1")).unwrap();
+        assert!(!bg_window.is_active_attached);
+
+        let bg_pane = parse_pane_activity_line(&format!("keyboard{s}4{s}1{s}1{s}0")).unwrap();
+        assert!(!bg_pane.is_active_attached);
+
+        assert!(parse_pane_activity_line("malformed").is_err());
     }
 }
