@@ -3,6 +3,9 @@
 //! Keeps tmux discovery, state enrichment, preview capture, and pane actions
 //! independent from the CLI and TUI frontends.
 
+pub mod agent;
+pub mod tmux;
+
 use std::fmt;
 
 /// Crate package name.
@@ -11,20 +14,35 @@ pub const NAME: &str = env!("CARGO_PKG_NAME");
 /// Crate package version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Core result alias.
+pub type Result<T> = std::result::Result<T, Error>;
+
 /// Core error type shared across `jeesh` frontends.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Error {
     /// Placeholder for milestone features not yet implemented.
     Unimplemented {
         feature: &'static str,
         milestone: &'static str,
     },
+    /// Underlying filesystem or process I/O error.
+    Io(std::io::Error),
+    /// Non-zero exit from a tmux command.
+    Tmux(String),
+    /// Failed to parse tmux output or metadata.
+    Parse(String),
 }
 
 impl Error {
     #[must_use]
     pub const fn unimplemented(feature: &'static str, milestone: &'static str) -> Self {
         Self::Unimplemented { feature, milestone }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
     }
 }
 
@@ -37,11 +55,21 @@ impl fmt::Display for Error {
                     "{feature} is not implemented yet (planned for {milestone})"
                 )
             }
+            Self::Io(err) => write!(f, "i/o error: {err}"),
+            Self::Tmux(msg) => write!(f, "tmux error: {msg}"),
+            Self::Parse(msg) => write!(f, "parse error: {msg}"),
         }
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Unimplemented { .. } | Self::Tmux(_) | Self::Parse(_) => None,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
