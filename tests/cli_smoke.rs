@@ -42,10 +42,7 @@ fn help_and_version_succeed() {
 
 #[test]
 fn stubs_parse_and_report_unimplemented() {
-    let cases: &[(&[&str], &str)] = &[
-        (&[], "interactive TUI"),
-        (&["send", "%1", "hello"], "`send` command"),
-    ];
+    let cases: &[(&[&str], &str)] = &[(&[], "interactive TUI")];
 
     for (args, expected) in cases {
         let output = jeesh().args(*args).output().unwrap();

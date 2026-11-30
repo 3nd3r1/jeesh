@@ -322,8 +322,10 @@ Usage:
   jeesh send <pane> [--key <key> | <message>...]
 
 Options:
-  --key <key>       Send a tmux key (e.g. Enter, Escape, C-c)
-  -h, --help        Print help"
+  --key <key>       Send a tmux key or alias (accept, reject, interrupt, Enter, Escape, C-c, Up, Down)
+  -h, --help        Print help
+
+When neither --key nor <message> is given, prompt text is read from stdin."
         }
     }
 }

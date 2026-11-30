@@ -41,8 +41,8 @@ fn run(command: Command) -> Result<(), Error> {
         Command::Hook { event, agent, pane } => run_hook(&event, agent.as_deref(), pane.as_deref()),
         Command::List { json } => run_list(json),
         Command::Capture { pane } => run_capture(&pane),
+        Command::Send { pane, key, message } => run_send(&pane, key.as_deref(), message.as_deref()),
         Command::Tui => Err(Error::unimplemented("interactive TUI", "m-3")),
-        Command::Send { .. } => Err(Error::unimplemented("`send` command", "m-2")),
     }
 }
 
@@ -50,6 +50,43 @@ fn run_capture(pane: &str) -> Result<(), Error> {
     let output = TmuxClient::ambient().capture_pane(pane)?;
     print!("{output}");
     Ok(())
+}
+
+fn run_send(pane: &str, key: Option<&str>, message: Option<&str>) -> Result<(), Error> {
+    let tmux = TmuxClient::ambient();
+    if let Some(key) = key {
+        return tmux.send_key(pane, key);
+    }
+
+    let prompt = match message {
+        Some(text) => text.to_string(),
+        None => read_prompt_from_stdin()?,
+    };
+    tmux.send_prompt(pane, &prompt)
+}
+
+fn read_prompt_from_stdin() -> Result<String, Error> {
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(Error::Parse(
+            "missing prompt message (pass <message>, --key <key>, or pipe text on stdin)"
+                .to_string(),
+        ));
+    }
+    let mut buf = String::new();
+    stdin.read_to_string(&mut buf)?;
+    let prompt = strip_single_trailing_newline(&buf);
+    if prompt.is_empty() {
+        return Err(Error::Parse("stdin prompt cannot be empty".to_string()));
+    }
+    Ok(prompt.to_string())
+}
+
+fn strip_single_trailing_newline(input: &str) -> &str {
+    input
+        .strip_suffix("\r\n")
+        .or_else(|| input.strip_suffix('\n'))
+        .unwrap_or(input)
 }
 
 fn run_hook(event: &str, agent: Option<&str>, pane: Option<&str>) -> Result<(), Error> {
@@ -219,5 +256,14 @@ mod tests {
         assert!(table.contains("keyboard-6c"));
         assert!(table.contains("Approve bash?"));
         assert!(table.contains("idle     agy     %7"));
+    }
+
+    #[test]
+    fn strips_at_most_one_trailing_newline() {
+        assert_eq!(strip_single_trailing_newline("hello\n"), "hello");
+        assert_eq!(strip_single_trailing_newline("hello\r\n"), "hello");
+        assert_eq!(strip_single_trailing_newline("a\nb\n"), "a\nb");
+        assert_eq!(strip_single_trailing_newline("a\n\n"), "a\n");
+        assert_eq!(strip_single_trailing_newline("no newline"), "no newline");
     }
 }
