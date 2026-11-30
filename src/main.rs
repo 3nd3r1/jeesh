@@ -4,6 +4,7 @@ use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
 use cli::{Command, help_text, parse_args};
+use jeesh::discovery::{AgentInstance, discover_default_agents};
 use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
 use jeesh::state::StateStore;
 use jeesh::{Error, NAME, VERSION};
@@ -37,8 +38,8 @@ fn run(command: Command) -> Result<(), Error> {
             Ok(())
         }
         Command::Hook { event, agent, pane } => run_hook(&event, agent.as_deref(), pane.as_deref()),
+        Command::List { json } => run_list(json),
         Command::Tui => Err(Error::unimplemented("interactive TUI", "m-3")),
-        Command::List { .. } => Err(Error::unimplemented("`list` command", "m-1")),
         Command::Capture { .. } => Err(Error::unimplemented("`capture` command", "m-2")),
         Command::Send { .. } => Err(Error::unimplemented("`send` command", "m-2")),
     }
@@ -65,6 +66,81 @@ fn run_hook(event: &str, agent: Option<&str>, pane: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+fn run_list(json: bool) -> Result<(), Error> {
+    let agents = discover_default_agents()?;
+    if json {
+        let out = serde_json::to_string_pretty(&agents)
+            .map_err(|err| Error::Parse(format!("failed to serialize agents: {err}")))?;
+        println!("{out}");
+        return Ok(());
+    }
+
+    println!("{}", format_agent_table(&agents));
+    Ok(())
+}
+
+fn format_agent_table(agents: &[AgentInstance]) -> String {
+    if agents.is_empty() {
+        return "No live agent panes found.".to_string();
+    }
+
+    let rows: Vec<[String; 6]> = agents
+        .iter()
+        .map(|a| {
+            let target = format!("{}:{}", a.tmux_session, a.window_index);
+            let name = a.display_name().to_string();
+            let message = a.message.clone().unwrap_or_default();
+            [
+                a.status.as_str().to_string(),
+                a.agent.as_str().to_string(),
+                a.pane_id.clone(),
+                target,
+                name,
+                message,
+            ]
+        })
+        .collect();
+
+    let headers = ["STATUS", "AGENT", "PANE", "TARGET", "NAME", "MESSAGE"];
+    let mut widths = [0usize; 6];
+    for (col, header) in headers.iter().enumerate() {
+        widths[col] = header.len();
+    }
+    for row in &rows {
+        for (col, cell) in row.iter().enumerate() {
+            widths[col] = widths[col].max(cell.chars().count());
+        }
+    }
+
+    let show_message = rows.iter().any(|row| !row[5].is_empty());
+    let col_count = if show_message { 6 } else { 5 };
+
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format_row(&headers[..col_count], &widths[..col_count]));
+    for row in &rows {
+        let refs: Vec<&str> = row[..col_count].iter().map(String::as_str).collect();
+        lines.push(format_row(&refs, &widths[..col_count]));
+    }
+    lines.join("\n")
+}
+
+fn format_row(cells: &[&str], widths: &[usize]) -> String {
+    let mut out = String::new();
+    for (idx, (cell, width)) in cells.iter().zip(widths.iter()).enumerate() {
+        if idx > 0 {
+            out.push_str("  ");
+        }
+        out.push_str(cell);
+        if idx + 1 < cells.len() {
+            let pad = width.saturating_sub(cell.chars().count());
+            for _ in 0..pad {
+                out.push(' ');
+            }
+        }
+    }
+    out
+}
+
 fn read_optional_stdin() -> Result<Option<String>, Error> {
     let mut stdin = std::io::stdin();
     if stdin.is_terminal() {
@@ -76,5 +152,65 @@ fn read_optional_stdin() -> Result<Option<String>, Error> {
         Ok(None)
     } else {
         Ok(Some(buf))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jeesh::agent::AgentKind;
+    use jeesh::state::AgentStatus;
+
+    #[test]
+    fn formats_empty_and_populated_agent_tables() {
+        assert_eq!(format_agent_table(&[]), "No live agent panes found.");
+
+        let agents = vec![
+            AgentInstance {
+                pane_id: "%37".to_string(),
+                agent: AgentKind::Claude,
+                status: AgentStatus::Waiting,
+                tmux_session: "keyboard".to_string(),
+                window_index: 4,
+                window_name: "zsh".to_string(),
+                command: "claude".to_string(),
+                cwd: "/home/ender/coding/keyboard".to_string(),
+                title: "✳ cmo".to_string(),
+                pid: 160660,
+                session_id: Some("sess-1".to_string()),
+                session_name: Some("keyboard-6c".to_string()),
+                started_at: Some(123),
+                agent_role: Some("cmo".to_string()),
+                status_updated_at: Some(456),
+                message: Some("Approve bash?".to_string()),
+            },
+            AgentInstance {
+                pane_id: "%7".to_string(),
+                agent: AgentKind::Agy,
+                status: AgentStatus::Idle,
+                tmux_session: "jeesh".to_string(),
+                window_index: 4,
+                window_name: "zsh".to_string(),
+                command: "agy".to_string(),
+                cwd: "/home/ender/coding/jeesh".to_string(),
+                title: "agy".to_string(),
+                pid: 6770,
+                session_id: None,
+                session_name: None,
+                started_at: None,
+                agent_role: None,
+                status_updated_at: Some(400),
+                message: None,
+            },
+        ];
+
+        let table = format_agent_table(&agents);
+        assert!(table.contains("STATUS"));
+        assert!(table.contains("MESSAGE"));
+        assert!(table.contains("waiting  claude  %37"));
+        assert!(table.contains("keyboard:4"));
+        assert!(table.contains("keyboard-6c"));
+        assert!(table.contains("Approve bash?"));
+        assert!(table.contains("idle     agy     %7"));
     }
 }

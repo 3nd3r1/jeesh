@@ -44,7 +44,6 @@ fn help_and_version_succeed() {
 fn stubs_parse_and_report_unimplemented() {
     let cases: &[(&[&str], &str)] = &[
         (&[], "interactive TUI"),
-        (&["list", "--json"], "`list` command"),
         (&["capture", "%1"], "`capture` command"),
         (&["send", "%1", "hello"], "`send` command"),
     ];
