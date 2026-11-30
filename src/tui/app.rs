@@ -98,9 +98,10 @@ impl TuiController {
                 LoopControl::Continue
             }
             AppAction::SendPrompt { pane_id, text } => {
+                let label = self.label_for_pane(&pane_id);
                 match self.tmux.send_prompt(&pane_id, &text) {
                     Ok(()) => {
-                        self.state.set_info(format!("Sent prompt to {pane_id}"));
+                        self.state.set_info(format!("Sent prompt to {label}"));
                         self.refresh_all();
                     }
                     Err(err) => self.state.set_error(err.to_string()),
@@ -108,10 +109,11 @@ impl TuiController {
                 LoopControl::Continue
             }
             AppAction::SendControlKey { pane_id, key } => {
+                let label = self.label_for_pane(&pane_id);
                 match self.tmux.send_control_key(&pane_id, key) {
                     Ok(()) => {
                         self.state
-                            .set_info(format!("Sent {} to {pane_id}", key.as_tmux_key()));
+                            .set_info(format!("Sent {} to {label}", key.as_tmux_key()));
                         self.refresh_all();
                     }
                     Err(err) => self.state.set_error(err.to_string()),
@@ -121,6 +123,14 @@ impl TuiController {
             AppAction::JumpToPane { pane_id } => LoopControl::Jump(pane_id),
             AppAction::Quit => LoopControl::Quit,
         }
+    }
+
+    fn label_for_pane(&self, pane_id: &str) -> String {
+        self.state
+            .agents()
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+            .map_or_else(|| pane_id.to_string(), ui::agent_target_label)
     }
 }
 
@@ -447,9 +457,13 @@ mod tests {
             controller.handle_key(key(KeyCode::Enter)),
             LoopControl::Continue
         );
-        assert_eq!(
-            controller.state.notice(),
-            Some(&StatusNotice::Info(format!("Sent prompt to {claude_pane}")))
+        assert!(
+            matches!(
+                controller.state.notice(),
+                Some(StatusNotice::Info(msg)) if msg.starts_with("Sent prompt to proj-a:0")
+            ),
+            "unexpected prompt notice: {:?}",
+            controller.state.notice()
         );
         let received = wait_for_file_contains(&prompt_log, "hello from tui");
         assert_eq!(received.trim(), "hello from tui");

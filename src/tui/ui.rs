@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ansi_to_tui::IntoText;
 use jeesh::agent::AgentKind;
 use jeesh::discovery::AgentInstance;
@@ -12,6 +14,27 @@ use super::state::{AppState, InputMode, ListRow, StatusNotice};
 
 const NORMAL_HINTS: &str = "j/k select  ]/[ waiting  i prompt  y/Enter accept  n/Esc reject  C-c int  Tab full  o jump  q quit";
 const PROMPT_HINTS: &str = "Enter send prompt  Esc cancel  C-u clear";
+
+/// Concise human-readable agent label for prompt headers and status notices.
+#[must_use]
+pub fn agent_target_label(agent: &AgentInstance) -> String {
+    let target = format!("{}:{}", agent.tmux_session, agent.window_index);
+    match distinct_display_name(agent) {
+        Some(name) => format!("{target} ({name})"),
+        None => format!("{target} ({})", agent.agent.as_str()),
+    }
+}
+
+/// Return the agent's display name only when it adds information beyond the agent kind.
+#[must_use]
+fn distinct_display_name(agent: &AgentInstance) -> Option<&str> {
+    let name = agent.display_name().trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(agent.agent.as_str()) {
+        None
+    } else {
+        Some(name)
+    }
+}
 
 /// Render the full `jeesh` popup frame from immutable [`AppState`].
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
@@ -93,30 +116,28 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         return;
     }
 
+    let selected_row = state.selected_row_index();
     let items: Vec<ListItem<'_>> = state
         .rows()
         .iter()
-        .map(|row| match row {
+        .enumerate()
+        .map(|(row_idx, row)| match row {
             ListRow::SessionHeader {
                 session,
                 total,
                 waiting,
             } => ListItem::new(format_session_header(session, *total, *waiting)),
-            ListRow::Agent(idx) => ListItem::new(format_agent_row(&state.agents()[*idx])),
+            ListRow::Agent(idx) => {
+                let is_selected = selected_row == Some(row_idx);
+                ListItem::new(format_agent_row(&state.agents()[*idx], is_selected))
+            }
         })
         .collect();
 
-    let list = List::new(items)
-        .block(block)
-        .highlight_symbol("> ")
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+    let list = List::new(items).block(block);
 
     let mut list_state = ListState::default();
-    list_state.select(state.selected_row_index());
+    list_state.select(selected_row);
     frame.render_stateful_widget(list, area, &mut list_state);
 }
 
@@ -124,9 +145,7 @@ fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'s
     let mut spans = vec![
         Span::styled(
             format!("{session} "),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+            Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!("({total})"), Style::default().fg(Color::DarkGray)),
     ];
@@ -142,42 +161,76 @@ fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'s
     Line::from(spans)
 }
 
-fn format_agent_row(agent: &AgentInstance) -> Line<'static> {
-    let (badge, badge_style) = status_badge(agent.status);
-    let agent_style = agent_kind_style(agent.agent);
-    let target = format!("{}:{}", agent.tmux_session, agent.window_index);
-    let name = agent.display_name().to_string();
+fn format_agent_row(agent: &AgentInstance, selected: bool) -> Line<'static> {
+    let (badge, badge_style) = status_indicator(agent.status);
+    let window = format!(":{}", agent.window_index);
+    let extra_name = distinct_display_name(agent);
 
-    Line::from(vec![
-        Span::raw(" "),
+    if selected {
+        let mut text = format!("▸ {badge} {} {window}", agent.agent.as_str());
+        if let Some(name) = extra_name {
+            text.push(' ');
+            text.push_str(name);
+        }
+        return Line::from(Span::styled(
+            text,
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+    }
+
+    let mut spans = vec![
+        Span::raw("  "),
         Span::styled(badge, badge_style),
         Span::raw(" "),
-        Span::styled(format!("{:<6}", agent.agent.as_str()), agent_style),
+        Span::styled(
+            agent.agent.as_str().to_string(),
+            agent_kind_style(agent.agent),
+        ),
         Span::raw(" "),
-        Span::styled(target, Style::default().fg(Color::DarkGray)),
-        Span::raw(" "),
-        Span::raw(name),
-    ])
+        Span::styled(window, Style::default().fg(Color::Gray)),
+    ];
+    if let Some(name) = extra_name {
+        spans.push(Span::raw(" "));
+        spans.push(Span::raw(name.to_string()));
+    }
+    Line::from(spans)
 }
 
-fn status_badge(status: AgentStatus) -> (&'static str, Style) {
+fn status_indicator(status: AgentStatus) -> (&'static str, Style) {
     match status {
         AgentStatus::Waiting => (
-            "waiting",
+            "● wait",
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         ),
-        AgentStatus::Working => ("working", Style::default().fg(Color::Cyan)),
-        AgentStatus::Idle => ("idle   ", Style::default().fg(Color::Green)),
-        AgentStatus::Unknown => ("unknown", Style::default().fg(Color::DarkGray)),
+        AgentStatus::Working => ("◐ work", Style::default().fg(Color::Cyan)),
+        AgentStatus::Idle => ("○ idle", Style::default().fg(Color::Green)),
+        AgentStatus::Unknown => ("·", Style::default().fg(Color::DarkGray)),
     }
 }
 
 fn agent_kind_style(kind: AgentKind) -> Style {
     match kind {
         AgentKind::Claude => Style::default().fg(Color::Magenta),
-        AgentKind::Agy => Style::default().fg(Color::Blue),
+        AgentKind::Agy => Style::default().fg(Color::LightBlue),
+    }
+}
+
+fn format_preview_title(agent: &AgentInstance, full_width: bool) -> String {
+    let mut parts = vec![agent.agent.as_str().to_string()];
+    if agent.status != AgentStatus::Unknown {
+        parts.push(agent.status.as_str().to_string());
+    }
+    parts.push(format!("{}:{}", agent.tmux_session, agent.window_index));
+    if let Some(name) = distinct_display_name(agent) {
+        parts.push(name.to_string());
+    }
+    let joined = parts.join(" · ");
+    if full_width {
+        format!(" {joined} [full] ")
+    } else {
+        format!(" {joined} ")
     }
 }
 
@@ -191,27 +244,13 @@ fn render_preview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             "Select an agent to view live pane output.",
             Style::default().fg(Color::DarkGray),
         )))
+        .style(Style::default().fg(Color::Reset).bg(Color::Reset))
         .block(block.title(" Preview "));
         frame.render_widget(paragraph, area);
         return;
     };
 
-    let full_tag = if state.full_width_preview() {
-        " [full]"
-    } else {
-        ""
-    };
-    let title = format!(
-        " {} · {} · {}:{} ({}) · {}{} ",
-        agent.agent.as_str(),
-        agent.status.as_str(),
-        agent.tmux_session,
-        agent.window_index,
-        agent.pane_id,
-        agent.display_name(),
-        full_tag,
-    );
-    block = block.title(title);
+    block = block.title(format_preview_title(agent, state.full_width_preview()));
 
     if let Some(message) = agent
         .message
@@ -230,17 +269,20 @@ fn render_preview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let scroll_y = bottom_scroll_offset(&text, inner.width, inner.height);
 
     let paragraph = Paragraph::new(text)
+        .style(Style::default().fg(Color::Reset).bg(Color::Reset))
         .block(block)
         .wrap(Wrap { trim: false })
         .scroll((scroll_y, 0));
     frame.render_widget(paragraph, area);
 }
 
-/// Parse `capture-pane -ep` ANSI output into styled Ratatui [`Text`], trimming
-/// trailing blank screen lines so active bottom output stays anchored cleanly.
+/// Parse `capture-pane -ep` ANSI output into styled Ratatui [`Text`], normalizing
+/// colon-separated SGR color subparameters and trimming trailing blank screen lines
+/// so active bottom output stays anchored cleanly.
 #[must_use]
 pub fn parse_preview_text(raw: &str) -> Text<'static> {
-    let mut text = raw
+    let normalized = normalize_colon_sgr(raw);
+    let mut text = normalized
         .as_bytes()
         .into_text()
         .unwrap_or_else(|_| Text::raw(raw.to_string()));
@@ -255,6 +297,70 @@ pub fn parse_preview_text(raw: &str) -> Text<'static> {
     }
 
     text
+}
+
+/// Rewrite ITU T.416 colon-separated SGR color parameters (`38:5:n`, `38:2::r:g:b`,
+/// `48:5:n`, `48:2::r:g:b`) into standard semicolon form understood by `ansi-to-tui`.
+fn normalize_colon_sgr(input: &str) -> Cow<'_, str> {
+    if !input.contains("\x1b[") || !input.contains(':') {
+        return Cow::Borrowed(input);
+    }
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let start = i + 2;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_digit() || matches!(bytes[end], b';' | b':'))
+            {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b'm' && bytes[start..end].contains(&b':') {
+                let params = &input[start..end];
+                out.push_str("\x1b[");
+                out.push_str(&rewrite_sgr_params(params));
+                out.push('m');
+                i = end + 1;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    Cow::Owned(out)
+}
+
+fn rewrite_sgr_params(params: &str) -> String {
+    let mut rewritten = Vec::new();
+    for part in params.split(';') {
+        if !part.contains(':') {
+            rewritten.push(part.to_string());
+            continue;
+        }
+        let sub: Vec<&str> = part.split(':').collect();
+        match sub.as_slice() {
+            [code @ ("38" | "48"), "5", idx] => {
+                rewritten.push(format!("{code};5;{idx}"));
+            }
+            [code @ ("38" | "48"), "2", _colorspace, r, g, b] => {
+                rewritten.push(format!("{code};2;{r};{g};{b}"));
+            }
+            [code @ ("38" | "48"), "2", r, g, b] => {
+                rewritten.push(format!("{code};2;{r};{g};{b}"));
+            }
+            // Drop unsupported colon-subparameter codes (e.g. underline color 58:...)
+            // instead of letting them break the whole SGR sequence.
+            _ => {}
+        }
+    }
+    rewritten.join(";")
 }
 
 /// Compute vertical scroll offset so the bottom-most lines of `text` remain visible
@@ -295,7 +401,10 @@ fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 
     let title = match (focused, state.selected_agent()) {
         (true, Some(agent)) => {
-            format!(" Prompt -> {} [Enter send · Esc cancel] ", agent.pane_id)
+            format!(
+                " Prompt -> {} [Enter send · Esc cancel] ",
+                agent_target_label(agent)
+            )
         }
         (true, None) => " Prompt [Esc cancel] ".to_string(),
         (false, Some(_)) => " Prompt (press i to type) ".to_string(),
@@ -336,7 +445,10 @@ fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     } else if let Some(agent) = state.selected_agent() {
         (
             Line::from(Span::styled(
-                format!("Press i to send a prompt to {}...", agent.pane_id),
+                format!(
+                    "Press i to send a prompt to {}...",
+                    agent_target_label(agent)
+                ),
                 Style::default().fg(Color::DarkGray),
             )),
             None,
@@ -436,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_split_layout_with_session_groups_badges_and_ansi_colors() {
+    fn renders_clean_deduplicated_list_without_raw_pane_ids_or_unknown_clutter() {
         let mut agent1 = make_agent(
             "%37",
             "keyboard",
@@ -449,10 +561,10 @@ mod tests {
         let agent2 = make_agent(
             "%7",
             "jeesh",
-            2,
+            4,
             AgentKind::Agy,
-            AgentStatus::Idle,
-            "tui-dev",
+            AgentStatus::Unknown,
+            "agy",
         );
 
         let mut state = AppState::from_agents(vec![agent2, agent1]);
@@ -464,15 +576,29 @@ mod tests {
         assert!(text.contains("Agents (2 · 1 waiting)"));
         assert!(text.contains("keyboard (1) [1 waiting]"));
         assert!(text.contains("jeesh (1)"));
-        assert!(text.contains("waiting"));
-        assert!(text.contains("claude"));
-        assert!(text.contains("keyboard:4"));
-        assert!(text.contains("keyboard-6c"));
-        assert!(text.contains("idle"));
-        assert!(text.contains("agy"));
+        assert!(text.contains("▸ ● wait claude :4 keyboard-6c"));
+        assert!(text.contains("· agy :4"));
+        assert!(text.contains("claude · waiting · keyboard:4 · keyboard-6c"));
         assert!(text.contains("Approve bash?"));
         assert!(text.contains("GREEN_OK plain text"));
-        assert!(text.contains("Prompt (press i to type)"));
+        assert!(text.contains("Press i to send a prompt to keyboard:4 (keyboard-6c)..."));
+
+        // No raw pane IDs, noisy `unknown` text, or duplicated `agy :4 agy`.
+        assert!(!text.contains("%37"), "raw pane id leaked:\n{text}");
+        assert!(!text.contains("%7"), "raw pane id leaked:\n{text}");
+        assert!(!text.contains("unknown"), "noisy unknown leaked:\n{text}");
+        assert!(!text.contains("agy :4 agy"), "duplicate agy label:\n{text}");
+
+        // Selected row uses uniform REVERSED highlight with no DarkGray-on-DarkGray clash.
+        let selected_marker = (0..buf.area().height).find_map(|y| {
+            (0..buf.area().width).find_map(|x| {
+                let cell = &buf[(x, y)];
+                (cell.symbol() == "▸").then_some(cell)
+            })
+        });
+        let cell = selected_marker.expect("expected selected marker ▸");
+        assert!(cell.modifier.contains(Modifier::REVERSED));
+        assert_ne!(cell.bg, Color::DarkGray);
 
         // Verify ANSI green color was preserved on the cell containing 'G' of GREEN_OK.
         let green_cell = (0..buf.area().height).find_map(|y| {
@@ -485,6 +611,33 @@ mod tests {
             green_cell.is_some(),
             "expected green-styled cell from ANSI preview"
         );
+    }
+
+    #[test]
+    fn parses_real_world_claude_and_agy_sgr_sequences_including_colon_colors() {
+        let raw = concat!(
+            "\x1b[0;2;3m\x1b[37mrecap\x1b[0m ",
+            "\x1b[38;5;214morange\x1b[39m ",
+            "\x1b[38:2::10:20:30mtruecolor\x1b[0m ",
+            "\x1b[1;58:2::255:0:0mbold\x1b[0m\n",
+        );
+        let text = parse_preview_text(raw);
+        assert_eq!(text.lines.len(), 1);
+        let spans = &text.lines[0].spans;
+
+        let recap = spans.iter().find(|s| s.content == "recap").unwrap();
+        assert_eq!(recap.style.fg, Some(Color::Gray));
+        assert!(recap.style.add_modifier.contains(Modifier::DIM));
+        assert!(recap.style.add_modifier.contains(Modifier::ITALIC));
+
+        let orange = spans.iter().find(|s| s.content == "orange").unwrap();
+        assert_eq!(orange.style.fg, Some(Color::Indexed(214)));
+
+        let truecolor = spans.iter().find(|s| s.content == "truecolor").unwrap();
+        assert_eq!(truecolor.style.fg, Some(Color::Rgb(10, 20, 30)));
+
+        let bold = spans.iter().find(|s| s.content == "bold").unwrap();
+        assert!(bold.style.add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
@@ -524,13 +677,11 @@ mod tests {
         for i in 1..=30 {
             lines.push(format!("line-{i:02}"));
         }
-        // Include trailing empty lines like real `tmux capture-pane -ep`.
         lines.push(String::new());
         lines.push(String::new());
         lines.push(String::new());
         state.set_preview(lines.join("\n"));
 
-        // Height 14 -> main area 10 rows -> preview inner height 8 rows.
         let buf = render_to_buffer(&state, 90, 14);
         let text = buffer_text(&buf);
         assert!(
@@ -561,14 +712,14 @@ mod tests {
 
         let buf = render_to_buffer(&state, 100, 18);
         let text = buffer_text(&buf);
-        assert!(text.contains("Prompt -> %12 [Enter send · Esc cancel]"));
+        assert!(text.contains("Prompt -> jeesh:3 (main) [Enter send · Esc cancel]"));
         assert!(text.contains("> run tests"));
         assert!(text.contains("Enter send prompt"));
 
-        state.set_error("pane %12 not found");
+        state.set_error("pane not found");
         let buf_err = render_to_buffer(&state, 100, 18);
         let text_err = buffer_text(&buf_err);
-        assert!(text_err.contains("Error: pane %12 not found"));
+        assert!(text_err.contains("Error: pane not found"));
     }
 
     #[test]
