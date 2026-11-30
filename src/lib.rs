@@ -4,6 +4,8 @@
 //! independent from the CLI and TUI frontends.
 
 pub mod agent;
+pub mod hook;
+pub mod state;
 pub mod tmux;
 
 use std::fmt;

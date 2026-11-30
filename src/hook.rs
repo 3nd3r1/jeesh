@@ -1,0 +1,278 @@
+//! Hook event normalization for Claude Code and Antigravity CLI (`agy`).
+
+use serde::Deserialize;
+
+use crate::agent::AgentKind;
+use crate::state::{AgentStatus, HookState, now_unix_secs, validate_pane_id};
+use crate::{Error, Result};
+
+/// Passive JSON payload written to stdout by `jeesh hook` so both Claude Code
+/// and `agy` hooks receive a valid JSON object without altering agent decisions.
+pub const PASSIVE_HOOK_RESPONSE: &str = "{}";
+
+const MAX_MESSAGE_LEN: usize = 160;
+
+/// Partial stdin JSON payload accepting both Claude Code (snake_case) and `agy` (camelCase) keys.
+#[derive(Debug, Default, Deserialize)]
+struct HookPayload {
+    // Claude Code (snake_case)
+    hook_event_name: Option<String>,
+    session_id: Option<String>,
+    transcript_path: Option<String>,
+    tool_name: Option<String>,
+    notification_type: Option<String>,
+    message: Option<String>,
+    prompt: Option<String>,
+
+    // Antigravity CLI (`agy`, camelCase)
+    #[serde(rename = "hookEventName")]
+    agy_hook_event_name: Option<String>,
+    #[serde(rename = "conversationId")]
+    agy_conversation_id: Option<String>,
+    #[serde(rename = "transcriptPath")]
+    agy_transcript_path: Option<String>,
+    #[serde(rename = "artifactDirectoryPath")]
+    agy_artifact_dir: Option<String>,
+    #[serde(rename = "lastUserInput")]
+    agy_last_user_input: Option<String>,
+    #[serde(rename = "terminationReason")]
+    agy_termination_reason: Option<String>,
+    #[serde(rename = "toolCall")]
+    agy_tool_call: Option<AgyToolCall>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AgyToolCall {
+    name: Option<String>,
+}
+
+/// Normalize a hook invocation into a persisted [`HookState`].
+pub fn build_hook_state(
+    event: &str,
+    pane: &str,
+    explicit_agent: Option<&str>,
+    stdin_json: Option<&str>,
+) -> Result<HookState> {
+    validate_pane_id(pane)?;
+
+    let explicit_agent = match explicit_agent {
+        Some(raw) => Some(
+            AgentKind::from_name(raw)
+                .ok_or_else(|| Error::Parse(format!("unsupported agent name: {raw:?}")))?,
+        ),
+        None => None,
+    };
+
+    let payload = parse_optional_payload(stdin_json);
+    let effective_event = resolve_event_name(event, payload.as_ref());
+    let status = map_event_to_status(effective_event)?;
+    let agent = explicit_agent.or_else(|| payload.as_ref().and_then(infer_agent));
+    let message = payload.as_ref().and_then(extract_message);
+
+    Ok(HookState {
+        pane: pane.to_string(),
+        agent,
+        status,
+        updated_at: now_unix_secs(),
+        message,
+    })
+}
+
+/// Map a Claude Code or `agy` lifecycle hook event name into [`AgentStatus`].
+pub fn map_event_to_status(event: &str) -> Result<AgentStatus> {
+    match event.trim().to_ascii_lowercase().as_str() {
+        // Active work events (Claude Code + agy)
+        "userpromptsubmit" | "preinvocation" | "postinvocation" | "pretooluse" | "posttooluse"
+        | "subagentstop" => Ok(AgentStatus::Working),
+        // Attention-needed events (Claude Code)
+        "notification" | "permissionrequest" => Ok(AgentStatus::Waiting),
+        // Idle / turn-complete events (Claude Code + agy)
+        "stop" | "sessionstart" => Ok(AgentStatus::Idle),
+        other => Err(Error::Parse(format!("unsupported hook event: {other:?}"))),
+    }
+}
+
+fn parse_optional_payload(stdin_json: Option<&str>) -> Option<HookPayload> {
+    let raw = stdin_json?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<HookPayload>(raw).ok()
+}
+
+fn resolve_event_name<'a>(cli_event: &'a str, payload: Option<&'a HookPayload>) -> &'a str {
+    let trimmed = cli_event.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+        return trimmed;
+    }
+    payload
+        .and_then(|p| {
+            p.hook_event_name
+                .as_deref()
+                .or(p.agy_hook_event_name.as_deref())
+        })
+        .unwrap_or(trimmed)
+}
+
+fn infer_agent(payload: &HookPayload) -> Option<AgentKind> {
+    let looks_like_agy = payload.agy_hook_event_name.is_some()
+        || payload.agy_conversation_id.is_some()
+        || payload.agy_artifact_dir.is_some()
+        || payload.agy_tool_call.is_some()
+        || payload
+            .agy_transcript_path
+            .as_deref()
+            .is_some_and(|p| p.contains("antigravity"));
+    if looks_like_agy {
+        return Some(AgentKind::Agy);
+    }
+
+    let looks_like_claude = payload.hook_event_name.is_some()
+        || payload.session_id.is_some()
+        || payload.notification_type.is_some()
+        || payload
+            .transcript_path
+            .as_deref()
+            .is_some_and(|p| p.contains(".claude"));
+    if looks_like_claude {
+        return Some(AgentKind::Claude);
+    }
+
+    None
+}
+
+fn extract_message(payload: &HookPayload) -> Option<String> {
+    if let Some(msg) = non_empty(payload.message.as_deref()) {
+        return Some(truncate_single_line(msg));
+    }
+    if let Some(err) = non_empty(payload.error.as_deref()) {
+        return Some(truncate_single_line(err));
+    }
+    if let Some(tool) = non_empty(payload.tool_name.as_deref())
+        .or_else(|| non_empty(payload.agy_tool_call.as_ref()?.name.as_deref()))
+    {
+        return Some(truncate_single_line(&format!("tool: {tool}")));
+    }
+    if let Some(prompt) = non_empty(payload.prompt.as_deref())
+        .or_else(|| non_empty(payload.agy_last_user_input.as_deref()))
+    {
+        return Some(truncate_single_line(prompt));
+    }
+    if let Some(kind) = non_empty(payload.notification_type.as_deref()) {
+        return Some(truncate_single_line(kind));
+    }
+    if let Some(reason) = non_empty(payload.agy_termination_reason.as_deref())
+        && !reason.eq_ignore_ascii_case("NO_TOOL_CALL")
+    {
+        return Some(truncate_single_line(reason));
+    }
+    None
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn truncate_single_line(input: &str) -> String {
+    let first_line = input.lines().next().unwrap_or("").trim();
+    let mut out = String::new();
+    for (idx, ch) in first_line.chars().enumerate() {
+        if idx >= MAX_MESSAGE_LEN {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_claude_and_agy_lifecycle_events() {
+        for working in [
+            "UserPromptSubmit",
+            "PreInvocation",
+            "PostInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "SubagentStop",
+        ] {
+            assert_eq!(map_event_to_status(working).unwrap(), AgentStatus::Working);
+        }
+
+        for waiting in ["Notification", "PermissionRequest"] {
+            assert_eq!(map_event_to_status(waiting).unwrap(), AgentStatus::Waiting);
+        }
+
+        for idle in ["Stop", "SessionStart"] {
+            assert_eq!(map_event_to_status(idle).unwrap(), AgentStatus::Idle);
+        }
+
+        assert!(map_event_to_status("TotallyUnknown").is_err());
+    }
+
+    #[test]
+    fn normalizes_claude_notification_payload() {
+        let stdin = r#"{
+            "session_id": "abc-123",
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use Bash"
+        }"#;
+
+        let state = build_hook_state("Notification", "%12", None, Some(stdin)).unwrap();
+        assert_eq!(state.pane, "%12");
+        assert_eq!(state.agent, Some(AgentKind::Claude));
+        assert_eq!(state.status, AgentStatus::Waiting);
+        assert_eq!(
+            state.message.as_deref(),
+            Some("Claude needs your permission to use Bash")
+        );
+    }
+
+    #[test]
+    fn normalizes_agy_pre_invocation_and_tool_payloads() {
+        let pre_inv = r#"{
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "transcriptPath": "/tmp/.gemini/antigravity-cli/transcript.jsonl",
+            "hookEventName": "PreInvocation",
+            "lastUserInput": "Fix the failing unit test\nsecond line ignored"
+        }"#;
+        let state = build_hook_state("PreInvocation", "%7", None, Some(pre_inv)).unwrap();
+        assert_eq!(state.pane, "%7");
+        assert_eq!(state.agent, Some(AgentKind::Agy));
+        assert_eq!(state.status, AgentStatus::Working);
+        assert_eq!(state.message.as_deref(), Some("Fix the failing unit test"));
+
+        let post_tool = r#"{
+            "hookEventName": "PostToolUse",
+            "toolCall": { "id": "t1", "name": "run_command" }
+        }"#;
+        let tool_state = build_hook_state("PostToolUse", "%7", None, Some(post_tool)).unwrap();
+        assert_eq!(tool_state.agent, Some(AgentKind::Agy));
+        assert_eq!(tool_state.status, AgentStatus::Working);
+        assert_eq!(tool_state.message.as_deref(), Some("tool: run_command"));
+    }
+
+    #[test]
+    fn auto_event_reads_hook_event_name_from_stdin() {
+        let stdin = r#"{"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}"#;
+        let state = build_hook_state("auto", "%3", None, Some(stdin)).unwrap();
+        assert_eq!(state.agent, Some(AgentKind::Agy));
+        assert_eq!(state.status, AgentStatus::Idle);
+        assert_eq!(state.message, None);
+    }
+
+    #[test]
+    fn explicit_agent_overrides_inference_and_rejects_invalid_agent() {
+        let state = build_hook_state("Stop", "%5", Some("claude"), None).unwrap();
+        assert_eq!(state.agent, Some(AgentKind::Claude));
+        assert_eq!(state.status, AgentStatus::Idle);
+
+        assert!(build_hook_state("Stop", "%5", Some("unknown-bot"), None).is_err());
+    }
+}
