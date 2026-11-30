@@ -3,12 +3,70 @@
 //! `jeesh` stays a guest in the existing tmux server: it only queries panes via
 //! `tmux list-panes -a` and never mutates global tmux options or hooks.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::agent::{AgentKind, PaneInfo};
 use crate::state::validate_pane_id;
 use crate::{Error, Result};
+
+/// Named tmux paste buffer used for bracketed prompt pasting.
+pub const PASTE_BUFFER_NAME: &str = "jeesh";
+
+/// Common approval, navigation, and interrupt control keys for target agent panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKey {
+    Accept,
+    Reject,
+    Interrupt,
+    Up,
+    Down,
+}
+
+impl ControlKey {
+    /// Return the tmux `send-keys` key name for this control action.
+    #[must_use]
+    pub const fn as_tmux_key(self) -> &'static str {
+        match self {
+            Self::Accept => "Enter",
+            Self::Reject => "Escape",
+            Self::Interrupt => "C-c",
+            Self::Up => "Up",
+            Self::Down => "Down",
+        }
+    }
+
+    /// Match semantic aliases (case-insensitive) to a [`ControlKey`].
+    #[must_use]
+    pub fn from_alias(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "accept" | "yes" | "enter" => Some(Self::Accept),
+            "reject" | "no" | "esc" | "escape" => Some(Self::Reject),
+            "interrupt" | "cancel" | "ctrl-c" | "c-c" => Some(Self::Interrupt),
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve a user-supplied key name or semantic alias into a validated tmux key string.
+pub fn resolve_key_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Parse("key name cannot be empty".to_string()));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(Error::Parse(format!(
+            "key name cannot contain whitespace: {raw:?}"
+        )));
+    }
+    if let Some(control) = ControlKey::from_alias(trimmed) {
+        return Ok(control.as_tmux_key().to_string());
+    }
+    Ok(trimmed.to_string())
+}
 
 /// Printable ASCII separator survives `LC_ALL=C` (where tmux replaces control chars
 /// including `\t` and `\x1f` with `_`) and avoids collisions with `|` or spaces.
@@ -91,6 +149,73 @@ impl TmuxClient {
         Ok(args)
     }
 
+    /// Build the argument vector for `tmux load-buffer -b jeesh -`.
+    #[must_use]
+    pub fn load_buffer_args(&self) -> Vec<String> {
+        let mut args = self.socket_prefix();
+        args.extend([
+            "load-buffer".to_string(),
+            "-b".to_string(),
+            PASTE_BUFFER_NAME.to_string(),
+            "-".to_string(),
+        ]);
+        args
+    }
+
+    /// Build the argument vector for `tmux paste-buffer -d -p -b jeesh -t <pane_id>`.
+    pub fn paste_buffer_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "paste-buffer".to_string(),
+            "-d".to_string(),
+            "-p".to_string(),
+            "-b".to_string(),
+            PASTE_BUFFER_NAME.to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+        ]);
+        Ok(args)
+    }
+
+    /// Build the argument vector for `tmux delete-buffer -b jeesh`.
+    #[must_use]
+    pub fn delete_buffer_args(&self) -> Vec<String> {
+        let mut args = self.socket_prefix();
+        args.extend([
+            "delete-buffer".to_string(),
+            "-b".to_string(),
+            PASTE_BUFFER_NAME.to_string(),
+        ]);
+        args
+    }
+
+    /// Build the argument vector for `tmux send-keys -t <pane_id> <key>`.
+    pub fn send_keys_args(&self, pane_id: &str, key: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let resolved = resolve_key_name(key)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "send-keys".to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+            resolved,
+        ]);
+        Ok(args)
+    }
+
+    /// Build the argument vector for `tmux switch-client -t <pane_id>`.
+    pub fn switch_client_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "switch-client".to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+        ]);
+        Ok(args)
+    }
+
     /// Query all live panes across all sessions.
     ///
     /// Returns an empty vector when no tmux server is currently running.
@@ -126,6 +251,73 @@ impl TmuxClient {
             return Err(Error::Tmux(stderr.trim().to_string()));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Send prompt text to `pane_id` using a named tmux buffer with bracketed paste,
+    /// followed by `Enter`. Deletes the named buffer immediately after pasting.
+    pub fn send_prompt(&self, pane_id: &str, text: &str) -> Result<()> {
+        validate_pane_id(pane_id)?;
+        if text.is_empty() {
+            return Err(Error::Parse("prompt text cannot be empty".to_string()));
+        }
+
+        let load_args = self.load_buffer_args();
+        let paste_args = self.paste_buffer_args(pane_id)?;
+        let enter_args = self.send_keys_args(pane_id, ControlKey::Accept.as_tmux_key())?;
+
+        // 1. Load prompt bytes into the named `jeesh` paste buffer via stdin.
+        let mut child = self
+            .command(&load_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(text.as_bytes())?;
+        }
+        let load_out = child.wait_with_output()?;
+        if !load_out.status.success() {
+            let stderr = String::from_utf8_lossy(&load_out.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+
+        // 2. Bracketed-paste and atomically delete the buffer (`-d -p`).
+        let paste_out = self.command(&paste_args).output()?;
+        if !paste_out.status.success() {
+            // Best-effort cleanup so a failed paste never leaks the `jeesh` buffer.
+            let _ = self.command(&self.delete_buffer_args()).output();
+            let stderr = String::from_utf8_lossy(&paste_out.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+
+        // 3. Submit the pasted prompt with Enter.
+        self.run_checked(&enter_args)
+    }
+
+    /// Send a typed approval, navigation, or interrupt key to `pane_id`.
+    pub fn send_control_key(&self, pane_id: &str, key: ControlKey) -> Result<()> {
+        self.send_key(pane_id, key.as_tmux_key())
+    }
+
+    /// Send a key name (or semantic alias like `accept`/`reject`/`interrupt`) to `pane_id`.
+    pub fn send_key(&self, pane_id: &str, key: &str) -> Result<()> {
+        let args = self.send_keys_args(pane_id, key)?;
+        self.run_checked(&args)
+    }
+
+    /// Switch the active tmux client directly to `pane_id`.
+    pub fn jump_to_pane(&self, pane_id: &str) -> Result<()> {
+        let args = self.switch_client_args(pane_id)?;
+        self.run_checked(&args)
+    }
+
+    fn run_checked(&self, args: &[String]) -> Result<()> {
+        let output = self.command(args).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+        Ok(())
     }
 
     fn socket_prefix(&self) -> Vec<String> {
@@ -249,6 +441,68 @@ mod tests {
 
         assert!(ambient.capture_pane_args("not-a-pane").is_err());
         assert!(ambient.capture_pane_args("").is_err());
+    }
+
+    #[test]
+    fn builds_send_and_jump_args_and_resolves_key_aliases() {
+        let ambient = TmuxClient::default();
+        assert_eq!(
+            ambient.load_buffer_args(),
+            vec!["load-buffer", "-b", "jeesh", "-"]
+        );
+        assert_eq!(
+            ambient.paste_buffer_args("%10").unwrap(),
+            vec!["paste-buffer", "-d", "-p", "-b", "jeesh", "-t", "%10"]
+        );
+        assert_eq!(
+            ambient.send_keys_args("%10", "accept").unwrap(),
+            vec!["send-keys", "-t", "%10", "Enter"]
+        );
+        assert_eq!(
+            ambient.send_keys_args("%10", "reject").unwrap(),
+            vec!["send-keys", "-t", "%10", "Escape"]
+        );
+        assert_eq!(
+            ambient.send_keys_args("%10", "interrupt").unwrap(),
+            vec!["send-keys", "-t", "%10", "C-c"]
+        );
+        assert_eq!(
+            ambient.send_keys_args("%10", "Down").unwrap(),
+            vec!["send-keys", "-t", "%10", "Down"]
+        );
+        assert_eq!(
+            ambient.switch_client_args("%10").unwrap(),
+            vec!["switch-client", "-t", "%10"]
+        );
+
+        let isolated = TmuxClient::for_socket("jeesh-test-9", None);
+        assert_eq!(
+            isolated.load_buffer_args(),
+            vec!["-L", "jeesh-test-9", "load-buffer", "-b", "jeesh", "-"]
+        );
+        assert_eq!(
+            isolated.paste_buffer_args("%2").unwrap(),
+            vec![
+                "-L",
+                "jeesh-test-9",
+                "paste-buffer",
+                "-d",
+                "-p",
+                "-b",
+                "jeesh",
+                "-t",
+                "%2"
+            ]
+        );
+        assert_eq!(
+            isolated.switch_client_args("%2").unwrap(),
+            vec!["-L", "jeesh-test-9", "switch-client", "-t", "%2"]
+        );
+
+        assert!(ambient.send_keys_args("%10", "").is_err());
+        assert!(ambient.send_keys_args("%10", "two words").is_err());
+        assert!(ambient.paste_buffer_args("bad").is_err());
+        assert!(ambient.switch_client_args("bad").is_err());
     }
 
     #[test]
