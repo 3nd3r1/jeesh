@@ -8,6 +8,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use jeesh::Error;
+use jeesh::agent::AgentKind;
 use jeesh::claude::default_sessions_dir;
 use jeesh::discovery::discover_agents;
 use jeesh::state::StateStore;
@@ -35,6 +36,8 @@ pub struct TuiController {
     tmux: TmuxClient,
     state_store: StateStore,
     claude_sessions_dir: PathBuf,
+    #[cfg(test)]
+    spawn_cmd: Option<fn(AgentKind) -> String>,
 }
 
 impl TuiController {
@@ -54,6 +57,8 @@ impl TuiController {
             tmux,
             state_store,
             claude_sessions_dir,
+            #[cfg(test)]
+            spawn_cmd: None,
         }
     }
 
@@ -121,8 +126,36 @@ impl TuiController {
                 LoopControl::Continue
             }
             AppAction::JumpToPane { pane_id } => LoopControl::Jump(pane_id),
+            AppAction::OpenSpawnPicker => {
+                match self.tmux.list_sessions() {
+                    Ok(sessions) => self.state.open_spawn_picker(sessions),
+                    Err(err) => self.state.set_error(err.to_string()),
+                }
+                LoopControl::Continue
+            }
+            AppAction::SpawnAgent { session, agent } => {
+                match self.spawn_agent(&session, agent) {
+                    Ok(pane_id) => {
+                        self.state
+                            .set_info(format!("Spawned {} in {session}", agent.as_str()));
+                        self.state.select_pane_id(&pane_id);
+                        self.refresh_all();
+                    }
+                    Err(err) => self.state.set_error(err.to_string()),
+                }
+                LoopControl::Continue
+            }
             AppAction::Quit => LoopControl::Quit,
         }
+    }
+
+    fn spawn_agent(&self, session: &str, agent: AgentKind) -> Result<String, Error> {
+        #[cfg(test)]
+        if let Some(builder) = self.spawn_cmd {
+            let cmd = builder(agent);
+            return self.tmux.spawn_window(session, &cmd);
+        }
+        self.tmux.spawn_agent_window(session, agent)
     }
 
     fn label_for_pane(&self, pane_id: &str) -> String {
@@ -541,6 +574,67 @@ mod tests {
             matches!(controller.state.notice(), Some(StatusNotice::Error(_))),
             "expected error notice after sending to killed pane, got {:?}",
             controller.state.notice()
+        );
+    }
+
+    #[test]
+    fn controller_spawn_modal_opens_spawns_and_selects_new_agent_window() {
+        use crate::tui::state::InputMode;
+
+        let tmux = IsolatedTmux::start();
+        tmux.new_session("work", "sleep 300");
+
+        let store = StateStore::new(tmux.tmpdir().join("runtime-state"));
+        let mut controller = TuiController::new(
+            tmux.client(),
+            store,
+            tmux.tmpdir().join("missing-claude-sessions"),
+        );
+        controller.spawn_cmd = Some(|agent| {
+            format!(
+                "bash -c 'exec -a {} bash -c \"read dummy\"'",
+                agent.as_str()
+            )
+        });
+
+        // Press `N` to open spawn picker with sessions ["base", "work"].
+        assert_eq!(
+            controller.handle_key(key(KeyCode::Char('N'))),
+            LoopControl::Continue
+        );
+        assert_eq!(controller.state.mode(), InputMode::Spawn);
+        assert_eq!(controller.state.spawn_picker().unwrap().sessions.len(), 2);
+
+        // Move down to `work`, switch agent to `agy`, confirm with `Enter`.
+        controller.handle_key(key(KeyCode::Char('j')));
+        controller.handle_key(key(KeyCode::Tab));
+        assert_eq!(
+            controller.handle_key(key(KeyCode::Enter)),
+            LoopControl::Continue
+        );
+        assert_eq!(controller.state.mode(), InputMode::Normal);
+        assert_eq!(
+            controller.state.notice(),
+            Some(&StatusNotice::Info("Spawned agy in work".to_string()))
+        );
+
+        let mut spawned_selected = false;
+        for _ in 0..80 {
+            controller.refresh_all();
+            if controller
+                .state
+                .selected_agent()
+                .is_some_and(|a| a.tmux_session == "work" && a.agent == AgentKind::Agy)
+            {
+                spawned_selected = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            spawned_selected,
+            "expected spawned agy window in 'work' to be discovered and selected; agents={:?}",
+            controller.state.agents()
         );
     }
 }

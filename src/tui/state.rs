@@ -1,15 +1,25 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use jeesh::agent::AgentKind;
 use jeesh::discovery::AgentInstance;
 use jeesh::state::AgentStatus;
-use jeesh::tmux::ControlKey;
+use jeesh::tmux::{ControlKey, SessionInfo};
 
 /// Active interaction mode for the popup TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
     Prompt,
+    Spawn,
+}
+
+/// Overlay modal state for spawning a new agent window (`N`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnPickerState {
+    pub sessions: Vec<SessionInfo>,
+    pub selected_session: usize,
+    pub agent: AgentKind,
 }
 
 /// Non-fatal feedback or error banner shown in the footer.
@@ -38,6 +48,8 @@ pub enum AppAction {
     SendPrompt { pane_id: String, text: String },
     SendControlKey { pane_id: String, key: ControlKey },
     JumpToPane { pane_id: String },
+    OpenSpawnPicker,
+    SpawnAgent { session: String, agent: AgentKind },
     Quit,
 }
 
@@ -47,9 +59,11 @@ pub struct AppState {
     agents: Vec<AgentInstance>,
     rows: Vec<ListRow>,
     selected: Option<usize>,
+    pending_select_pane: Option<String>,
     mode: InputMode,
     prompt_input: String,
     prompt_cursor: usize,
+    spawn_picker: Option<SpawnPickerState>,
     full_width_preview: bool,
     preview: String,
     notice: Option<StatusNotice>,
@@ -68,9 +82,11 @@ impl AppState {
             agents: Vec::new(),
             rows: Vec::new(),
             selected: None,
+            pending_select_pane: None,
             mode: InputMode::Normal,
             prompt_input: String::new(),
             prompt_cursor: 0,
+            spawn_picker: None,
             full_width_preview: false,
             preview: String::new(),
             notice: None,
@@ -160,6 +176,50 @@ impl AppState {
         self.notice.as_ref()
     }
 
+    #[must_use]
+    pub fn spawn_picker(&self) -> Option<&SpawnPickerState> {
+        self.spawn_picker.as_ref()
+    }
+
+    /// Open the spawn picker modal with discovered tmux sessions, pre-selecting
+    /// the current agent's session and kind when available.
+    pub fn open_spawn_picker(&mut self, sessions: Vec<SessionInfo>) {
+        if sessions.is_empty() {
+            self.set_info("No tmux sessions found");
+            return;
+        }
+
+        let current_session = self.selected_agent().map(|a| a.tmux_session.as_str());
+        let selected_session = current_session
+            .and_then(|name| sessions.iter().position(|s| s.name == name))
+            .unwrap_or(0);
+        let agent = self.selected_agent().map_or(AgentKind::Claude, |a| a.agent);
+
+        self.spawn_picker = Some(SpawnPickerState {
+            sessions,
+            selected_session,
+            agent,
+        });
+        self.mode = InputMode::Spawn;
+        self.clear_notice();
+    }
+
+    /// Select `pane_id` immediately if already discovered, or remember it so the
+    /// next refresh selects it as soon as the spawned pane appears.
+    pub fn select_pane_id(&mut self, pane_id: &str) -> bool {
+        if let Some(idx) = self.agents.iter().position(|a| a.pane_id == pane_id) {
+            self.pending_select_pane = None;
+            if self.selected != Some(idx) {
+                self.selected = Some(idx);
+                self.clear_preview();
+                return true;
+            }
+            return false;
+        }
+        self.pending_select_pane = Some(pane_id.to_string());
+        false
+    }
+
     pub fn set_preview(&mut self, output: String) {
         self.preview = output;
     }
@@ -195,6 +255,11 @@ impl AppState {
 
         self.selected = if self.agents.is_empty() {
             None
+        } else if let Some(ref pending) = self.pending_select_pane
+            && let Some(idx) = self.agents.iter().position(|a| &a.pane_id == pending)
+        {
+            self.pending_select_pane = None;
+            Some(idx)
         } else if let Some(ref pane_id) = prev_pane_id {
             self.agents
                 .iter()
@@ -231,6 +296,7 @@ impl AppState {
         match self.mode {
             InputMode::Normal => self.handle_normal_key(key),
             InputMode::Prompt => self.handle_prompt_key(key),
+            InputMode::Spawn => self.handle_spawn_key(key),
         }
     }
 
@@ -250,6 +316,7 @@ impl AppState {
                 }
             }
             KeyCode::Char('q') if !ctrl && !is_repeat => AppAction::Quit,
+            KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
             KeyCode::Char(']') if !ctrl => self.jump_waiting(1),
@@ -279,6 +346,67 @@ impl AppState {
                 } else {
                     self.set_info("No agent selected");
                     AppAction::None
+                }
+            }
+            _ => AppAction::None,
+        }
+    }
+
+    fn handle_spawn_key(&mut self, key: KeyEvent) -> AppAction {
+        let is_repeat = key.kind == KeyEventKind::Repeat;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        let Some(picker) = self.spawn_picker.as_mut() else {
+            self.mode = InputMode::Normal;
+            return AppAction::None;
+        };
+
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') if !ctrl && !is_repeat => {
+                self.spawn_picker = None;
+                self.mode = InputMode::Normal;
+                AppAction::None
+            }
+            KeyCode::Char('c') if ctrl && !is_repeat => {
+                self.spawn_picker = None;
+                self.mode = InputMode::Normal;
+                AppAction::None
+            }
+            KeyCode::Char('j') | KeyCode::Down if !ctrl => {
+                if !picker.sessions.is_empty() {
+                    picker.selected_session =
+                        (picker.selected_session + 1).min(picker.sessions.len() - 1);
+                }
+                AppAction::None
+            }
+            KeyCode::Char('k') | KeyCode::Up if !ctrl => {
+                picker.selected_session = picker.selected_session.saturating_sub(1);
+                AppAction::None
+            }
+            KeyCode::Tab
+            | KeyCode::Char('h')
+            | KeyCode::Char('l')
+            | KeyCode::Left
+            | KeyCode::Right
+                if !ctrl =>
+            {
+                picker.agent = match picker.agent {
+                    AgentKind::Claude => AgentKind::Agy,
+                    AgentKind::Agy => AgentKind::Claude,
+                };
+                AppAction::None
+            }
+            KeyCode::Enter if !is_repeat => {
+                let session = picker
+                    .sessions
+                    .get(picker.selected_session)
+                    .map(|s| s.name.clone());
+                let agent = picker.agent;
+                self.spawn_picker = None;
+                self.mode = InputMode::Normal;
+                match session {
+                    Some(session) => AppAction::SpawnAgent { session, agent },
+                    None => AppAction::None,
                 }
             }
             _ => AppAction::None,
@@ -886,5 +1014,86 @@ mod tests {
             AppAction::None
         );
         assert_eq!(state.handle_key_event(ctrl_key('c')), AppAction::Quit);
+    }
+
+    #[test]
+    fn spawn_picker_preselects_session_toggles_agent_submits_and_cancels() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%5",
+            "jeesh",
+            0,
+            AgentKind::Agy,
+            AgentStatus::Idle,
+        )]);
+
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('N'))),
+            AppAction::OpenSpawnPicker
+        );
+
+        // Empty session list surfaces notice instead of opening modal.
+        state.open_spawn_picker(Vec::new());
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(
+            state.notice(),
+            Some(&StatusNotice::Info("No tmux sessions found".to_string()))
+        );
+
+        let sessions = vec![
+            SessionInfo {
+                name: "dotfiles".to_string(),
+                path: "/home/ender/dotfiles".to_string(),
+            },
+            SessionInfo {
+                name: "jeesh".to_string(),
+                path: "/home/ender/coding/jeesh".to_string(),
+            },
+            SessionInfo {
+                name: "keyboard".to_string(),
+                path: "/home/ender/coding/keyboard".to_string(),
+            },
+        ];
+        state.open_spawn_picker(sessions.clone());
+        assert_eq!(state.mode(), InputMode::Spawn);
+        assert_eq!(state.spawn_picker().unwrap().selected_session, 1);
+        assert_eq!(state.spawn_picker().unwrap().agent, AgentKind::Agy);
+
+        // Toggle agent to Claude and move down to `keyboard`.
+        state.handle_key_event(key(KeyCode::Tab));
+        state.handle_key_event(key(KeyCode::Char('j')));
+        assert_eq!(state.spawn_picker().unwrap().agent, AgentKind::Claude);
+        assert_eq!(state.spawn_picker().unwrap().selected_session, 2);
+
+        // Confirm emits SpawnAgent and closes modal.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Enter)),
+            AppAction::SpawnAgent {
+                session: "keyboard".to_string(),
+                agent: AgentKind::Claude,
+            }
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert!(state.spawn_picker().is_none());
+
+        // Pending pane selection picks up newly spawned pane on next refresh.
+        assert!(!state.select_pane_id("%99"));
+        let changed = state.apply_agents(vec![
+            make_agent("%5", "jeesh", 0, AgentKind::Agy, AgentStatus::Idle),
+            make_agent(
+                "%99",
+                "keyboard",
+                1,
+                AgentKind::Claude,
+                AgentStatus::Unknown,
+            ),
+        ]);
+        assert!(changed);
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%99");
+
+        // Re-open and cancel with Esc.
+        state.open_spawn_picker(sessions);
+        assert_eq!(state.handle_key_event(key(KeyCode::Esc)), AppAction::None);
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert!(state.spawn_picker().is_none());
     }
 }

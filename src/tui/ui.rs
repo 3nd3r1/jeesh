@@ -8,12 +8,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::state::{AppState, InputMode, ListRow, StatusNotice};
+use super::state::{AppState, InputMode, ListRow, SpawnPickerState, StatusNotice};
 
-const NORMAL_HINTS: &str = "j/k select  ]/[ waiting  i prompt  y/Enter accept  n/Esc reject  C-c int  Tab full  o jump  q quit";
+const NORMAL_HINTS: &str = "j/k select  ]/[ waiting  i prompt  y/Enter accept  n/Esc reject  C-c int  Tab full  N new  o jump  q quit";
 const PROMPT_HINTS: &str = "Enter send prompt  Esc cancel  C-u clear";
+const SPAWN_HINTS: &str = "j/k session  Tab/h/l agent  Enter spawn  Esc/q cancel";
 
 /// Concise human-readable agent label for prompt headers and status notices.
 #[must_use]
@@ -66,6 +67,10 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
 
     render_prompt_bar(frame, prompt_area, state);
     render_footer(frame, footer_area, state);
+
+    if let Some(picker) = state.spawn_picker() {
+        render_spawn_modal(frame, frame.area(), picker);
+    }
 }
 
 fn left_pane_width(total_width: u16) -> u16 {
@@ -486,11 +491,120 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             let hints = match state.mode() {
                 InputMode::Normal => NORMAL_HINTS,
                 InputMode::Prompt => PROMPT_HINTS,
+                InputMode::Spawn => SPAWN_HINTS,
             };
             Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray)))
         }
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPickerState) {
+    let modal_width = full_area.width.clamp(24, 62);
+    let desired_height = u16::try_from(picker.sessions.len() + 6).unwrap_or(16);
+    let modal_height = desired_height
+        .min(full_area.height.saturating_sub(2))
+        .max(7);
+    let area = centered_rect(full_area, modal_width, modal_height);
+
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(" Spawn Agent ")
+        .title_bottom(Line::from(Span::styled(
+            " Enter spawn · Tab agent · Esc cancel ",
+            Style::default().fg(Color::DarkGray),
+        )));
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 3 || inner.width < 10 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(inner);
+
+    let claude_style = if picker.agent == AgentKind::Claude {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Magenta)
+    };
+    let agy_style = if picker.agent == AgentKind::Agy {
+        Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::LightBlue)
+    };
+
+    let agent_line = Line::from(vec![
+        Span::styled("Agent: ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(" claude ", claude_style),
+        Span::raw("  "),
+        Span::styled(" agy ", agy_style),
+    ]);
+    frame.render_widget(Paragraph::new(agent_line), chunks[0]);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Session:",
+            Style::default().add_modifier(Modifier::BOLD),
+        ))),
+        chunks[1],
+    );
+
+    let items: Vec<ListItem<'_>> = picker
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(idx, session)| {
+            let selected = idx == picker.selected_session;
+            if selected {
+                let text = if session.path.is_empty() {
+                    format!("▸ {}", session.name)
+                } else {
+                    format!("▸ {}  {}", session.name, session.path)
+                };
+                ListItem::new(Line::from(Span::styled(
+                    text,
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                )))
+            } else {
+                let mut spans = vec![Span::raw(format!("  {}", session.name))];
+                if !session.path.is_empty() {
+                    spans.push(Span::raw("  "));
+                    spans.push(Span::styled(
+                        session.path.clone(),
+                        Style::default().fg(Color::DarkGray),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
+            }
+        })
+        .collect();
+
+    let mut list_state = ListState::default();
+    list_state.select(Some(picker.selected_session));
+    frame.render_stateful_widget(List::new(items), chunks[2], &mut list_state);
+}
+
+fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    let x = area.x.saturating_add(area.width.saturating_sub(w) / 2);
+    let y = area.y.saturating_add(area.height.saturating_sub(h) / 2);
+    Rect::new(x, y, w, h)
 }
 
 #[cfg(test)]
@@ -731,5 +845,31 @@ mod tests {
         assert!(text.contains("No live agent panes."));
         assert!(text.contains("Start claude or agy in tmux,"));
         assert!(text.contains("Select an agent to view live pane output."));
+    }
+
+    #[test]
+    fn spawn_modal_renders_agent_selector_and_tmux_sessions() {
+        use jeesh::tmux::SessionInfo;
+
+        let mut state = AppState::new();
+        state.open_spawn_picker(vec![
+            SessionInfo {
+                name: "dotfiles".to_string(),
+                path: "/home/ender/dotfiles".to_string(),
+            },
+            SessionInfo {
+                name: "jeesh".to_string(),
+                path: "/home/ender/coding/jeesh".to_string(),
+            },
+        ]);
+
+        let buf = render_to_buffer(&state, 100, 22);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Spawn Agent"));
+        assert!(text.contains("claude"));
+        assert!(text.contains("agy"));
+        assert!(text.contains("▸ dotfiles"));
+        assert!(text.contains("jeesh"));
+        assert!(text.contains("j/k session"));
     }
 }
