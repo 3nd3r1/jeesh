@@ -116,7 +116,6 @@ Antigravity CLI (`~/.gemini/config/hooks.json`):
 - `capture-pane` renders at the target pane's actual column width. Long lines wrap when the split preview is narrower than the real window. Press `Tab` for full width or `o` to jump into the pane.
 - `agy` currently exposes `SessionStart`, `PreInvocation`, `PostToolUse`, and `Stop` hooks (no separate `Notification` hook), so `agy` panes report `working` and `idle` rather than `waiting`.
 - `send-keys` handles prompts, approvals, and interrupts, not interactive editor sessions inside an agent. Use `o` for heavy interactive work.
-- Home Manager dotfiles integration (`m-5`) is the remaining milestone in [backlog/docs/doc-1 - Direction.md](backlog/docs/doc-1%20-%20Direction.md).
 
 ## Development
 
