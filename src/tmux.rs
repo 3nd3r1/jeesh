@@ -87,6 +87,36 @@ pub const LIST_PANES_FORMAT: &str = concat!(
     "#{pane_title}",
 );
 
+/// Format string passed to `tmux list-sessions -F`.
+pub const LIST_SESSIONS_FORMAT: &str = "#{session_name}::jeesh::#{session_path}";
+
+/// Summary metadata for an existing tmux session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub path: String,
+}
+
+/// Validate a tmux session name before passing it as a target to `tmux new-window`.
+pub fn validate_session_name(session: &str) -> Result<()> {
+    let trimmed = session.trim();
+    if trimmed.is_empty() || trimmed != session {
+        return Err(Error::Parse(format!(
+            "invalid tmux session name: {session:?}"
+        )));
+    }
+    if session.starts_with('-')
+        || session.contains(':')
+        || session.contains('.')
+        || session.chars().any(char::is_control)
+    {
+        return Err(Error::Parse(format!(
+            "invalid tmux session name: {session:?}"
+        )));
+    }
+    Ok(())
+}
+
 /// Optional environment variable to target a specific tmux socket (useful for tests).
 pub const TMUX_SOCKET_ENV: &str = "JEESH_TMUX_SOCKET";
 
@@ -216,6 +246,73 @@ impl TmuxClient {
         Ok(args)
     }
 
+    /// Build the argument vector for `tmux list-sessions -F <LIST_SESSIONS_FORMAT>`.
+    #[must_use]
+    pub fn list_sessions_args(&self) -> Vec<String> {
+        let mut args = self.socket_prefix();
+        args.extend([
+            "list-sessions".to_string(),
+            "-F".to_string(),
+            LIST_SESSIONS_FORMAT.to_string(),
+        ]);
+        args
+    }
+
+    /// Build the argument vector for `tmux new-window -d -t <session> -P -F #{pane_id} <command>`.
+    pub fn new_window_args(&self, session: &str, command: &str) -> Result<Vec<String>> {
+        validate_session_name(session)?;
+        if command.trim().is_empty() {
+            return Err(Error::Parse("window command cannot be empty".to_string()));
+        }
+        let mut args = self.socket_prefix();
+        args.extend([
+            "new-window".to_string(),
+            "-d".to_string(),
+            "-t".to_string(),
+            session.to_string(),
+            "-P".to_string(),
+            "-F".to_string(),
+            "#{pane_id}".to_string(),
+            command.to_string(),
+        ]);
+        Ok(args)
+    }
+
+    /// Query all existing tmux sessions sorted deterministically by name.
+    ///
+    /// Returns an empty vector when no tmux server is currently running.
+    pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
+        let output = self.command(&self.list_sessions_args()).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if is_no_server_error(&stderr) {
+                return Ok(Vec::new());
+            }
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_list_sessions_output(&stdout)
+    }
+
+    /// Spawn a new detached window running `command` in `session` and return its `%pane_id`.
+    pub fn spawn_window(&self, session: &str, command: &str) -> Result<String> {
+        let args = self.new_window_args(session, command)?;
+        let output = self.command(&args).output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Tmux(stderr.trim().to_string()));
+        }
+        let pane_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        validate_pane_id(&pane_id)?;
+        Ok(pane_id)
+    }
+
+    /// Spawn a new `claude` or `agy` window inside an existing tmux session.
+    pub fn spawn_agent_window(&self, session: &str, agent: AgentKind) -> Result<String> {
+        self.spawn_window(session, agent.as_str())
+    }
+
     /// Query all live panes across all sessions.
     ///
     /// Returns an empty vector when no tmux server is currently running.
@@ -338,6 +435,29 @@ impl TmuxClient {
         cmd.args(args);
         cmd
     }
+}
+
+/// Parse the stdout of `tmux list-sessions -F <LIST_SESSIONS_FORMAT>`.
+pub fn parse_list_sessions_output(stdout: &str) -> Result<Vec<SessionInfo>> {
+    let mut sessions = Vec::new();
+    for line in stdout.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.splitn(2, FIELD_SEPARATOR).collect();
+        if fields.len() != 2 {
+            return Err(Error::Parse(format!(
+                "expected 2 fields in tmux session row, got {}: {line:?}",
+                fields.len()
+            )));
+        }
+        sessions.push(SessionInfo {
+            name: fields[0].to_string(),
+            path: fields[1].to_string(),
+        });
+    }
+    sessions.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(sessions)
 }
 
 /// Parse the stdout of `tmux list-panes -a -F <LIST_PANES_FORMAT>`.
@@ -555,5 +675,73 @@ mod tests {
             "error connecting to /tmp/jt-1/tmux-1000/jeesh-test (No such file or directory)\n"
         ));
         assert!(!is_no_server_error("unknown command: bogus\n"));
+    }
+
+    #[test]
+    fn parses_list_sessions_sorted_and_rejects_malformed() {
+        let raw = format!(
+            "zeta{s}/home/ender/zeta\nalpha{s}/home/ender/my project\n",
+            s = FIELD_SEPARATOR
+        );
+        let sessions = parse_list_sessions_output(&raw).unwrap();
+        assert_eq!(
+            sessions,
+            vec![
+                SessionInfo {
+                    name: "alpha".to_string(),
+                    path: "/home/ender/my project".to_string(),
+                },
+                SessionInfo {
+                    name: "zeta".to_string(),
+                    path: "/home/ender/zeta".to_string(),
+                },
+            ]
+        );
+        assert!(parse_list_sessions_output("malformed-row").is_err());
+    }
+
+    #[test]
+    fn builds_list_sessions_and_new_window_args_and_validates_session() {
+        let ambient = TmuxClient::default();
+        assert_eq!(
+            ambient.list_sessions_args(),
+            vec!["list-sessions", "-F", LIST_SESSIONS_FORMAT]
+        );
+        assert_eq!(
+            ambient.new_window_args("jeesh", "claude").unwrap(),
+            vec![
+                "new-window",
+                "-d",
+                "-t",
+                "jeesh",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "claude"
+            ]
+        );
+
+        let isolated = TmuxClient::for_socket("jeesh-test", None);
+        assert_eq!(
+            isolated.new_window_args("work", "agy").unwrap(),
+            vec![
+                "-L",
+                "jeesh-test",
+                "new-window",
+                "-d",
+                "-t",
+                "work",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "agy"
+            ]
+        );
+
+        assert!(ambient.new_window_args("", "claude").is_err());
+        assert!(ambient.new_window_args("bad:name", "claude").is_err());
+        assert!(ambient.new_window_args("bad.name", "claude").is_err());
+        assert!(ambient.new_window_args("-flag", "claude").is_err());
+        assert!(ambient.new_window_args("jeesh", "   ").is_err());
     }
 }
