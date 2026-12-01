@@ -22,16 +22,28 @@ The script builds `jeesh` if needed, starts three mock sessions (`api`, `web`, `
 
 ## Install
 
+### Let your coding agent set it up
+
+Paste this into Claude Code or `agy` — it handles installing `jeesh`, wiring hooks (including Nix / Home Manager / dotfiles), and adding the tmux popup binding:
+
+```text
+Follow https://raw.githubusercontent.com/3nd3r1/jeesh/main/docs/agent-setup.md to install and configure jeesh on this machine.
+```
+
+### Manual install
+
 Shell installer (Linux and macOS prebuilt binaries):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/3nd3r1/jeesh/main/install.sh | sh
+jeesh init
 ```
 
 From source with Cargo:
 
 ```sh
 cargo install --git https://github.com/3nd3r1/jeesh
+jeesh init
 ```
 
 With Nix:
@@ -55,6 +67,7 @@ bind a display-popup -E -w 90% -h 85% "jeesh"
 CLI subcommands for scripts and hooks:
 
 ```sh
+jeesh init                  # wire Claude Code and agy hooks + print tmux binding
 jeesh list                  # aligned table of live claude and agy panes
 jeesh list --json           # machine-readable JSON snapshot
 jeesh capture %37           # raw ANSI capture of a target pane
@@ -91,6 +104,8 @@ notify = false       # enable desktop notifications for jeesh hook by default
 ```
 
 ## Status hooks
+
+Run `jeesh init` to merge hooks into `~/.claude/settings.json` and `~/.gemini/config/hooks.json` automatically (use `jeesh init --dry-run` to preview; read-only Nix / Home Manager symlinks are detected safely).
 
 Without hooks configured, every pane still shows up with live output preview, prompting, approvals, and jumping, while its status badge stays a dim dot (`unknown`).
 

@@ -14,7 +14,7 @@ use crate::{Error, Result};
 
 /// Raw GitHub URL for the agent-ready setup guide.
 pub const AGENT_SETUP_URL: &str =
-    "https://raw.githubusercontent.com/Ender-85/jeesh/main/docs/agent-setup.md";
+    "https://raw.githubusercontent.com/3nd3r1/jeesh/main/docs/agent-setup.md";
 
 /// Recommended tmux keybinding for launching `jeesh` in a popup.
 pub const TMUX_POPUP_BINDING: &str = r#"bind a display-popup -E -w 90% -h 85% "jeesh""#;
