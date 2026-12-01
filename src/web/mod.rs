@@ -19,13 +19,9 @@ use serde_json::json;
 use crate::agent::AgentKind;
 use crate::claude::default_sessions_dir;
 use crate::config::{DEFAULT_PREVIEW_LINES, load_config_or_default};
-use crate::discovery::{AgentInstance, discover_agents};
+use crate::discovery::discover_agents;
 use crate::state::{StateStore, validate_pane_id};
 use crate::tmux::TmuxClient;
-use crate::transcript::{
-    DEFAULT_MAX_MESSAGES, default_claude_projects_dir, find_claude_transcript,
-    load_claude_transcript,
-};
 use crate::{Error, Result};
 
 /// Default bind host for `jeesh web` (loopback only for safety).
@@ -50,13 +46,12 @@ pub struct WebContext {
     pub tmux: TmuxClient,
     pub state_store: StateStore,
     pub claude_sessions_dir: PathBuf,
-    pub claude_projects_dir: PathBuf,
     pub preview_lines: usize,
 }
 
 impl WebContext {
     /// Build a context pointing at the ambient tmux server, runtime hook store,
-    /// Claude sessions/projects directories, and optional `config.toml` preview length.
+    /// Claude sessions directory, and optional `config.toml` preview length.
     #[must_use]
     pub fn ambient() -> Self {
         let (config, warning) = load_config_or_default();
@@ -67,7 +62,6 @@ impl WebContext {
             tmux: TmuxClient::ambient(),
             state_store: StateStore::default_runtime(),
             claude_sessions_dir: default_sessions_dir(),
-            claude_projects_dir: default_claude_projects_dir(),
             preview_lines: config.preview_lines,
         }
     }
@@ -78,7 +72,6 @@ impl WebContext {
             tmux,
             state_store,
             claude_sessions_dir,
-            claude_projects_dir: default_claude_projects_dir(),
             preview_lines: DEFAULT_PREVIEW_LINES,
         }
     }
@@ -441,51 +434,12 @@ fn dispatch_pane_route(req: &HttpRequest, path: &str, ctx: &WebContext) -> HttpR
                 Err(err) => error_to_response(err),
             }
         }
-        ("GET", "transcript") => handle_get_transcript(&pane_id, ctx),
         ("POST", "send") => handle_post_send(&pane_id, &req.body, ctx),
-        (_, "capture" | "transcript" | "send") => {
+        (_, "capture" | "send") => {
             HttpResponse::json_error(405, format!("method {} not allowed", req.method))
         }
         _ => HttpResponse::json_error(404, format!("not found: {path}")),
     }
-}
-
-fn handle_get_transcript(pane_id: &str, ctx: &WebContext) -> HttpResponse {
-    let agents = match discover_agents(&ctx.tmux, &ctx.state_store, &ctx.claude_sessions_dir) {
-        Ok(agents) => agents,
-        Err(err) => return error_to_response(err),
-    };
-    let Some(agent) = agents.iter().find(|a| a.pane_id == pane_id) else {
-        return HttpResponse::json(
-            200,
-            &json!({ "pane_id": pane_id, "available": false, "messages": [] }),
-        );
-    };
-    let Some(path) = resolve_agent_transcript_path(agent, &ctx.claude_projects_dir) else {
-        return HttpResponse::json(
-            200,
-            &json!({ "pane_id": pane_id, "available": false, "messages": [] }),
-        );
-    };
-
-    match load_claude_transcript(&path, DEFAULT_MAX_MESSAGES) {
-        Ok(messages) => HttpResponse::json(
-            200,
-            &json!({ "pane_id": pane_id, "available": true, "messages": messages }),
-        ),
-        Err(err) => error_to_response(err),
-    }
-}
-
-fn resolve_agent_transcript_path(
-    agent: &AgentInstance,
-    claude_projects_dir: &std::path::Path,
-) -> Option<PathBuf> {
-    if agent.agent != AgentKind::Claude {
-        return None;
-    }
-    let session_id = agent.session_id.as_deref()?;
-    find_claude_transcript(claude_projects_dir, &agent.cwd, session_id)
 }
 
 fn handle_get_agents(ctx: &WebContext) -> HttpResponse {
@@ -632,12 +586,9 @@ fn handle_sse_stream(
         }
     }
 
-    let stream_transcript = req.query.get("transcript").map(String::as_str) == Some("1");
-    let mut cached_agents: Vec<AgentInstance> = Vec::new();
     let mut last_agents_sig: Option<String> = None;
     let mut last_agents_poll: Option<Instant> = None;
     let mut last_previews: HashMap<String, String> = HashMap::new();
-    let mut last_transcript_stamp: Option<(PathBuf, u64, Option<std::time::SystemTime>)> = None;
     let mut last_write = Instant::now();
 
     while !shutdown.load(Ordering::SeqCst) {
@@ -674,31 +625,6 @@ fn handle_sse_stream(
                     last_agents_sig = Some(sig);
                     wrote_any = true;
                 }
-                cached_agents = agents;
-            }
-        }
-
-        if stream_transcript
-            && let Some(primary_pane) = tracked_panes.first()
-            && let Some(agent) = cached_agents.iter().find(|a| &a.pane_id == primary_pane)
-            && let Some(path) = resolve_agent_transcript_path(agent, &ctx.claude_projects_dir)
-            && let Ok(meta) = std::fs::metadata(&path)
-        {
-            let stamp = (path.clone(), meta.len(), meta.modified().ok());
-            if last_transcript_stamp.as_ref() != Some(&stamp)
-                && let Ok(messages) = load_claude_transcript(&path, DEFAULT_MAX_MESSAGES)
-            {
-                let payload = json!({
-                    "pane_id": primary_pane,
-                    "available": true,
-                    "messages": messages,
-                })
-                .to_string();
-                if write_sse_event(&mut stream, "transcript", &payload).is_err() {
-                    return;
-                }
-                last_transcript_stamp = Some(stamp);
-                wrote_any = true;
             }
         }
 

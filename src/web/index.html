@@ -319,90 +319,6 @@
       max-width: 110ch;
     }
 
-    /* Chat Transcript View */
-    .chat-wrap {
-      flex: 1;
-      overflow-y: auto;
-      padding: 20px 24px 24px;
-    }
-    .chat-list {
-      max-width: 78ch;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-    .msg-user {
-      align-self: flex-end;
-      max-width: 85%;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 9px 13px;
-      color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-    .msg-assistant {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      color: #d4d4d8;
-      font-size: 13.5px;
-      line-height: 1.6;
-    }
-    .msg-tools {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-    .tool-chip {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--muted);
-      background: var(--sidebar);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 2px 7px;
-      max-width: 100%;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .tool-chip strong { color: var(--text-secondary); font-weight: 500; }
-    .md-body p { margin-bottom: 8px; }
-    .md-body p:last-child { margin-bottom: 0; }
-    .md-body pre {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 10px 12px;
-      overflow-x: auto;
-      margin: 8px 0;
-      font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.5;
-      color: var(--text);
-    }
-    .md-body code {
-      font-family: var(--mono);
-      font-size: 12px;
-      background: var(--surface);
-      padding: 1px 4px;
-      border-radius: 4px;
-      color: var(--text);
-    }
-    .md-body pre code { background: transparent; padding: 0; }
-    .md-body ul { padding-left: 18px; margin: 6px 0; }
-    .md-body li { margin-bottom: 3px; }
-    .md-body h1, .md-body h2, .md-body h3 {
-      color: var(--text);
-      font-weight: 600;
-      margin: 10px 0 4px;
-      font-size: 14px;
-    }
-
     .jump-live {
       position: absolute;
       right: 20px;
@@ -654,8 +570,7 @@
           <span id="activeMsg" class="hook-note" style="display:none"></span>
         </div>
         <div class="topbar-right">
-          <button id="viewChatBtn" class="icon-btn" type="button" style="display:none">Chat</button>
-          <button id="viewFocusBtn" class="icon-btn active" type="button">Terminal</button>
+          <button id="viewFocusBtn" class="icon-btn active" type="button">Focus</button>
           <button id="viewGridBtn" class="icon-btn" type="button">Grid</button>
         </div>
       </div>
@@ -672,9 +587,6 @@
         <div id="emptyState" class="empty-state">
           <h2>No live agent panes</h2>
           <p>Start <code>claude</code> or <code>agy</code> in tmux, or click <strong>+ New</strong> to launch one.</p>
-        </div>
-        <div id="chatWrap" class="chat-wrap" style="display:none">
-          <div id="chatList" class="chat-list"></div>
         </div>
         <div id="focusWrap" class="term-wrap" style="display:none">
           <pre id="focusTerm" class="term"></pre>
@@ -728,10 +640,8 @@
         agents: [],
         selectedPane: null,
         sortMode: "recent",
-        viewMode: "chat",   // "chat" | "focus" | "grid"
-        userPinnedTerminal: false,
+        viewMode: "focus",
         previews: new Map(),
-        transcripts: new Map(), // pane_id -> { available, messages }
         eventSource: null,
         subscribedKey: "",
         pinnedBottom: true,
@@ -748,7 +658,6 @@
         agentList: $("agentList"),
         sortRecentBtn: $("sortRecentBtn"),
         sortProjectBtn: $("sortProjectBtn"),
-        viewChatBtn: $("viewChatBtn"),
         viewFocusBtn: $("viewFocusBtn"),
         viewGridBtn: $("viewGridBtn"),
         activeTitle: $("activeTitle"),
@@ -761,8 +670,6 @@
         rejectBtn: $("rejectBtn"),
         stopBtn: $("stopBtn"),
         emptyState: $("emptyState"),
-        chatWrap: $("chatWrap"),
-        chatList: $("chatList"),
         focusWrap: $("focusWrap"),
         focusTerm: $("focusTerm"),
         jumpLiveBtn: $("jumpLiveBtn"),
@@ -1052,14 +959,6 @@
         els.promptInput.disabled = !hasAgent;
         els.sendBtn.disabled = !hasAgent;
 
-        const tr = state.selectedPane ? state.transcripts.get(state.selectedPane) : null;
-        const hasChat = Boolean(tr && tr.available);
-        els.viewChatBtn.style.display = hasChat ? "inline-flex" : "none";
-        const effMode = effectiveViewMode();
-        els.viewChatBtn.classList.toggle("active", effMode === "chat");
-        els.viewFocusBtn.classList.toggle("active", effMode === "focus");
-        els.viewGridBtn.classList.toggle("active", effMode === "grid");
-
         if (!agent) {
           els.activeTitle.textContent = "No thread selected";
           els.activeSep.style.display = "none";
@@ -1083,99 +982,10 @@
         els.promptInput.placeholder = `Message ${agent.tmux_session} (${agent.agent})…`;
       }
 
-      function effectiveViewMode() {
-        if (state.viewMode === "grid") return "grid";
-        const tr = state.selectedPane ? state.transcripts.get(state.selectedPane) : null;
-        if (state.viewMode === "chat" && tr && tr.available) return "chat";
-        return "focus";
-      }
-
-      function renderMarkdown(text) {
-        const parts = String(text || "").split(/(```[\s\S]*?```)/g);
-        let html = "";
-        for (const part of parts) {
-          if (!part) continue;
-          if (part.startsWith("```") && part.endsWith("```")) {
-            const inner = part.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\n/, "");
-            html += `<pre><code>${escapeHtml(inner)}</code></pre>`;
-            continue;
-          }
-          const lines = part.split("\n");
-          let inList = false;
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) {
-              if (inList) { html += "</ul>"; inList = false; }
-              continue;
-            }
-            const inline = escapeHtml(trimmed)
-              .replace(/`([^`]+)`/g, "<code>$1</code>")
-              .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-            if (/^#{1,3}\s+/.test(trimmed)) {
-              if (inList) { html += "</ul>"; inList = false; }
-              html += `<h3>${inline.replace(/^#{1,3}\s+/, "")}</h3>`;
-            } else if (/^[-*]\s+/.test(trimmed)) {
-              if (!inList) { html += "<ul>"; inList = true; }
-              html += `<li>${inline.replace(/^[-*]\s+/, "")}</li>`;
-            } else {
-              if (inList) { html += "</ul>"; inList = false; }
-              html += `<p>${inline}</p>`;
-            }
-          }
-          if (inList) html += "</ul>";
-        }
-        return html;
-      }
-
-      function renderChat(messages) {
-        els.chatList.innerHTML = "";
-        if (!messages || messages.length === 0) {
-          const empty = document.createElement("div");
-          empty.style.cssText = "color:var(--muted);font-size:12.5px;";
-          empty.textContent = "No messages recorded in this session yet.";
-          els.chatList.appendChild(empty);
-          return;
-        }
-        for (const msg of messages) {
-          if (msg.role === "user") {
-            const div = document.createElement("div");
-            div.className = "msg-user";
-            div.textContent = msg.text;
-            els.chatList.appendChild(div);
-          } else {
-            const wrap = document.createElement("div");
-            wrap.className = "msg-assistant";
-            if (Array.isArray(msg.tools) && msg.tools.length > 0) {
-              const toolsEl = document.createElement("div");
-              toolsEl.className = "msg-tools";
-              for (const t of msg.tools) {
-                const chip = document.createElement("span");
-                chip.className = "tool-chip";
-                chip.innerHTML = `<strong>${escapeHtml(t.name)}</strong>${t.summary ? ` · ${escapeHtml(t.summary)}` : ""}`;
-                toolsEl.appendChild(chip);
-              }
-              wrap.appendChild(toolsEl);
-            }
-            if (msg.text) {
-              const body = document.createElement("div");
-              body.className = "md-body";
-              body.innerHTML = renderMarkdown(msg.text);
-              wrap.appendChild(body);
-            }
-            els.chatList.appendChild(wrap);
-          }
-        }
-      }
-
-      function activeScrollEl() {
-        return effectiveViewMode() === "chat" ? els.chatWrap : els.focusWrap;
-      }
-
       function renderMain() {
         const list = orderedAgents();
         if (list.length === 0) {
           els.emptyState.style.display = "flex";
-          els.chatWrap.style.display = "none";
           els.focusWrap.style.display = "none";
           els.gridView.style.display = "none";
           els.jumpLiveBtn.classList.remove("show");
@@ -1183,19 +993,7 @@
         }
 
         els.emptyState.style.display = "none";
-        const mode = effectiveViewMode();
-        if (mode === "chat") {
-          els.chatWrap.style.display = "block";
-          els.focusWrap.style.display = "none";
-          els.gridView.style.display = "none";
-          const tr = state.selectedPane ? state.transcripts.get(state.selectedPane) : null;
-          renderChat(tr ? tr.messages : []);
-          if (state.pinnedBottom) {
-            els.chatWrap.scrollTop = els.chatWrap.scrollHeight;
-            els.jumpLiveBtn.classList.remove("show");
-          }
-        } else if (mode === "focus") {
-          els.chatWrap.style.display = "none";
+        if (state.viewMode === "focus") {
           els.focusWrap.style.display = "block";
           els.gridView.style.display = "none";
           const raw = state.selectedPane ? (state.previews.get(state.selectedPane) || "") : "";
@@ -1205,7 +1003,6 @@
             els.jumpLiveBtn.classList.remove("show");
           }
         } else {
-          els.chatWrap.style.display = "none";
           els.focusWrap.style.display = "none";
           els.jumpLiveBtn.classList.remove("show");
           els.gridView.style.display = "grid";
@@ -1275,7 +1072,7 @@
         }
         state.subscribedKey = key;
 
-        const qs = new URLSearchParams({ interval_ms: "150", transcript: "1" });
+        const qs = new URLSearchParams({ interval_ms: "150" });
         if (panes.length > 0) qs.set("panes", key);
         const es = new EventSource(`/api/events?${qs.toString()}`);
         state.eventSource = es;
@@ -1304,24 +1101,7 @@
             const next = payload.output || "";
             if (state.previews.get(payload.pane_id) === next) return;
             state.previews.set(payload.pane_id, next);
-            if (effectiveViewMode() !== "chat") renderMain();
-          } catch (_) {}
-        });
-
-        es.addEventListener("transcript", (ev) => {
-          try {
-            const payload = JSON.parse(ev.data);
-            state.transcripts.set(payload.pane_id, {
-              available: Boolean(payload.available),
-              messages: Array.isArray(payload.messages) ? payload.messages : [],
-            });
-            if (payload.pane_id === state.selectedPane) {
-              if (!state.userPinnedTerminal && payload.available && state.viewMode !== "grid") {
-                state.viewMode = "chat";
-              }
-              renderTopbar();
-              if (effectiveViewMode() === "chat") renderMain();
-            }
+            renderMain();
           } catch (_) {}
         });
       }
@@ -1363,25 +1143,6 @@
         } catch (_) {}
       }
 
-      async function fetchTranscriptNow(paneId) {
-        try {
-          const res = await fetch(`/api/panes/${encodeURIComponent(paneId)}/transcript`);
-          if (!res.ok) return;
-          const data = await res.json();
-          state.transcripts.set(paneId, {
-            available: Boolean(data.available),
-            messages: Array.isArray(data.messages) ? data.messages : [],
-          });
-          if (paneId === state.selectedPane) {
-            if (!state.userPinnedTerminal && data.available && state.viewMode !== "grid") {
-              state.viewMode = "chat";
-            }
-            renderTopbar();
-            renderMain();
-          }
-        } catch (_) {}
-      }
-
       function selectPane(paneId) {
         if (state.selectedPane === paneId) return;
         state.selectedPane = paneId;
@@ -1391,7 +1152,6 @@
         renderMain();
         ensureSseSubscription();
         fetchCaptureNow(paneId);
-        fetchTranscriptNow(paneId);
       }
 
       async function sendPrompt(paneId, message) {
@@ -1502,25 +1262,17 @@
         renderSidebar();
       });
 
-      els.viewChatBtn.addEventListener("click", () => {
-        state.viewMode = "chat";
-        state.userPinnedTerminal = false;
-        state.pinnedBottom = true;
-        renderTopbar();
-        renderMain();
-        ensureSseSubscription();
-      });
       els.viewFocusBtn.addEventListener("click", () => {
         state.viewMode = "focus";
-        state.userPinnedTerminal = true;
-        state.pinnedBottom = true;
-        renderTopbar();
+        els.viewFocusBtn.classList.add("active");
+        els.viewGridBtn.classList.remove("active");
         renderMain();
         ensureSseSubscription();
       });
       els.viewGridBtn.addEventListener("click", () => {
         state.viewMode = "grid";
-        renderTopbar();
+        els.viewGridBtn.classList.add("active");
+        els.viewFocusBtn.classList.remove("active");
         renderMain();
         ensureSseSubscription();
         for (const id of visiblePaneIds()) fetchCaptureNow(id);
@@ -1533,17 +1285,14 @@
       els.stopBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "interrupt"));
       els.dismissErrBtn.addEventListener("click", clearError);
 
-      function handleScroll(el) {
-        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      els.focusWrap.addEventListener("scroll", () => {
+        const dist = els.focusWrap.scrollHeight - els.focusWrap.scrollTop - els.focusWrap.clientHeight;
         state.pinnedBottom = dist < 24;
         els.jumpLiveBtn.classList.toggle("show", !state.pinnedBottom);
-      }
-      els.focusWrap.addEventListener("scroll", () => handleScroll(els.focusWrap));
-      els.chatWrap.addEventListener("scroll", () => handleScroll(els.chatWrap));
+      });
       els.jumpLiveBtn.addEventListener("click", () => {
         state.pinnedBottom = true;
-        const el = activeScrollEl();
-        el.scrollTop = el.scrollHeight;
+        els.focusWrap.scrollTop = els.focusWrap.scrollHeight;
         els.jumpLiveBtn.classList.remove("show");
       });
 
@@ -1585,10 +1334,7 @@
           const res = await fetch("/api/agents");
           if (res.ok) {
             applyAgents(await res.json());
-            if (state.selectedPane) {
-              fetchCaptureNow(state.selectedPane);
-              fetchTranscriptNow(state.selectedPane);
-            }
+            if (state.selectedPane) fetchCaptureNow(state.selectedPane);
           }
         } catch (err) {
           showError(`Initial load failed: ${err.message}`);
