@@ -859,22 +859,19 @@ mod tests {
 
     #[test]
     fn defaults_to_recent_first_ordering_with_activity_fallbacks() {
+        // Older hook timestamp must NOT be overridden by a newer tmux window_activity
+        // (idle terminal redraws / cursor blinks update window_activity every second).
         let mut oldest = make_agent("%1", "alpha", 1, AgentKind::Claude, AgentStatus::Working);
-        oldest.status_updated_at = Some(100);
-
-        let mut window_only = make_agent("%2", "zeta", 2, AgentKind::Agy, AgentStatus::Idle);
-        window_only.window_activity = Some(300);
-
-        let mut newest_hook = make_agent("%3", "beta", 0, AgentKind::Claude, AgentStatus::Idle);
-        newest_hook.status_updated_at = Some(500);
-        newest_hook.window_activity = Some(200);
+        oldest.status_updated_at = Some(1_700_000_100);
+        oldest.window_activity = Some(1_700_000_999);
 
         let mut started_ms = make_agent("%4", "gamma", 1, AgentKind::Claude, AgentStatus::Unknown);
-        started_ms.started_at = Some(250_000_000_000_000); // ms -> 250_000_000_000s (newest if >= 1e12)
-        // Use a realistic Unix ms timestamp between 100s and 300s (e.g. 1_700_000_200_000 ms).
-        oldest.status_updated_at = Some(1_700_000_100);
         started_ms.started_at = Some(1_700_000_200_000);
+
+        let mut window_only = make_agent("%2", "zeta", 2, AgentKind::Agy, AgentStatus::Idle);
         window_only.window_activity = Some(1_700_000_300);
+
+        let mut newest_hook = make_agent("%3", "beta", 0, AgentKind::Claude, AgentStatus::Idle);
         newest_hook.status_updated_at = Some(1_700_000_500);
         newest_hook.window_activity = Some(1_700_000_250);
 

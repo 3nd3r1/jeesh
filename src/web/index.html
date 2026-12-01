@@ -338,11 +338,8 @@
       }
 
       function lastActivity(agent) {
-        const vals = [agent.status_updated_at, agent.window_activity]
-          .map(normalizeUnixSecs)
-          .filter((v) => v != null);
-        if (vals.length > 0) return Math.max(...vals);
-        return normalizeUnixSecs(agent.started_at) ?? 0;
+        const ts = agent.status_updated_at ?? agent.started_at ?? agent.window_activity;
+        return normalizeUnixSecs(ts) ?? 0;
       }
 
       function statusRank(status) {

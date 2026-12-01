@@ -446,7 +446,7 @@ mod tests {
                 pane: claude_pane.clone(),
                 agent: Some(AgentKind::Claude),
                 status: AgentStatus::Waiting,
-                updated_at: 100,
+                updated_at: 101,
                 message: Some("Approve command?".to_string()),
             })
             .unwrap();
@@ -455,7 +455,7 @@ mod tests {
                 pane: agy_pane.clone(),
                 agent: Some(AgentKind::Agy),
                 status: AgentStatus::Working,
-                updated_at: 101,
+                updated_at: 100,
                 message: None,
             })
             .unwrap();

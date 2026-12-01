@@ -56,16 +56,17 @@ impl AgentInstance {
         &self.window_name
     }
 
-    /// Most recent activity timestamp in Unix seconds, combining hook state
-    /// updates and tmux window activity with a fallback to Claude `started_at`.
+    /// Most recent activity timestamp in Unix seconds.
+    ///
+    /// Prefers hook `status_updated_at` (which stays stable across idle terminal
+    /// redraws and cursor blinks), falling back to Claude `started_at` and finally
+    /// tmux `window_activity` only when neither is available.
     #[must_use]
     pub fn last_activity_at(&self) -> Option<u64> {
-        let primary = [self.status_updated_at, self.window_activity]
-            .into_iter()
-            .flatten()
+        self.status_updated_at
+            .or(self.started_at)
+            .or(self.window_activity)
             .map(normalize_unix_secs)
-            .max();
-        primary.or_else(|| self.started_at.map(normalize_unix_secs))
     }
 }
 
