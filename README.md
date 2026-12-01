@@ -22,7 +22,19 @@ The script builds `jeesh` if needed, starts three mock sessions (`api`, `web`, `
 
 ## Install
 
-Run directly from the flake:
+Shell installer (Linux and macOS prebuilt binaries):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/3nd3r1/jeesh/main/install.sh | sh
+```
+
+From source with Cargo:
+
+```sh
+cargo install --git https://github.com/3nd3r1/jeesh
+```
+
+With Nix:
 
 ```sh
 nix run github:3nd3r1/jeesh
