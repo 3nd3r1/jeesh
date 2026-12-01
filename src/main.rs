@@ -5,11 +5,12 @@ use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
 use cli::{Command, help_text, parse_args};
+use jeesh::config::load_config_or_default;
 use jeesh::discovery::{AgentInstance, discover_default_agents};
 use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
 use jeesh::notify::{
-    NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus, notify_enabled,
-    should_notify_transition,
+    NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus,
+    notify_enabled_with_default, should_notify_transition,
 };
 use jeesh::state::StateStore;
 use jeesh::tmux::TmuxClient;
@@ -123,8 +124,13 @@ fn run_hook(
     let prev_status = store.read(&pane_id).ok().flatten().map(|s| s.status);
     store.write(&state)?;
 
+    let (config, config_warning) = load_config_or_default();
+    if let Some(warning) = config_warning {
+        eprintln!("jeesh: {warning}");
+    }
+
     let env_notify = std::env::var(NOTIFY_ENV).ok();
-    if notify_enabled(notify_flag, env_notify.as_deref())
+    if notify_enabled_with_default(notify_flag, env_notify.as_deref(), config.notify)
         && should_notify_transition(prev_status, state.status)
     {
         let activity = TmuxClient::ambient().pane_activity(&pane_id).ok();

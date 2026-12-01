@@ -10,20 +10,18 @@ use crossterm::terminal::{
 use jeesh::Error;
 use jeesh::agent::AgentKind;
 use jeesh::claude::default_sessions_dir;
+use jeesh::config::{DEFAULT_PREVIEW_LINES, SortPreference, load_config_or_default};
 use jeesh::discovery::discover_agents;
 use jeesh::state::StateStore;
 use jeesh::tmux::TmuxClient;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use super::state::{AppAction, AppState};
+use super::state::{AppAction, AppState, SortMode};
 use super::ui;
 
 /// Live polling cadence for agent discovery and `capture-pane -ep` previews.
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
-
-/// Number of scrollback lines captured above the visible screen for preview scrolling.
-const PREVIEW_HISTORY_LINES: usize = 500;
 
 /// Control signal returned after handling a key event in the TUI loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +37,7 @@ pub struct TuiController {
     tmux: TmuxClient,
     state_store: StateStore,
     claude_sessions_dir: PathBuf,
+    preview_lines: usize,
     #[cfg(test)]
     spawn_cmd: Option<fn(AgentKind) -> String>,
 }
@@ -46,11 +45,22 @@ pub struct TuiController {
 impl TuiController {
     #[must_use]
     pub fn ambient() -> Self {
-        Self::new(
+        let mut controller = Self::new(
             TmuxClient::ambient(),
             StateStore::default_runtime(),
             default_sessions_dir(),
-        )
+        );
+        let (config, warning) = load_config_or_default();
+        controller.preview_lines = config.preview_lines;
+        let sort_mode = match config.sort {
+            SortPreference::Recent => SortMode::Recent,
+            SortPreference::Project => SortMode::Project,
+        };
+        controller.state.set_sort_mode(sort_mode);
+        if let Some(warning) = warning {
+            controller.state.set_error(warning);
+        }
+        controller
     }
 
     #[must_use]
@@ -60,6 +70,7 @@ impl TuiController {
             tmux,
             state_store,
             claude_sessions_dir,
+            preview_lines: DEFAULT_PREVIEW_LINES,
             #[cfg(test)]
             spawn_cmd: None,
         }
@@ -93,7 +104,7 @@ impl TuiController {
 
         match self
             .tmux
-            .capture_pane_with_history(&pane_id, PREVIEW_HISTORY_LINES)
+            .capture_pane_with_history(&pane_id, self.preview_lines)
         {
             Ok(output) => self.state.set_preview(output),
             Err(err) => self.state.set_error(err.to_string()),

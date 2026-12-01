@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod claude;
+pub mod config;
 pub mod discovery;
 pub mod hook;
 pub mod notify;

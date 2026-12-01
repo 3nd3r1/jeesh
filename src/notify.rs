@@ -20,13 +20,26 @@ pub struct Notification {
 /// Return `true` when notifications are opted in via `--notify` or `JEESH_NOTIFY`.
 #[must_use]
 pub fn notify_enabled(cli_flag: bool, env_value: Option<&str>) -> bool {
+    notify_enabled_with_default(cli_flag, env_value, false)
+}
+
+/// Return `true` when notifications are enabled via `--notify`, `JEESH_NOTIFY`,
+/// or `config_default` (from `config.toml`), with explicit `JEESH_NOTIFY=0/false/no/off`
+/// overriding `config_default`.
+#[must_use]
+pub fn notify_enabled_with_default(
+    cli_flag: bool,
+    env_value: Option<&str>,
+    config_default: bool,
+) -> bool {
     if cli_flag {
         return true;
     }
-    matches!(
-        env_value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("1" | "true" | "yes" | "on")
-    )
+    match env_value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => config_default,
+    }
 }
 
 /// Return `true` only on a fresh transition into `Waiting` or `Idle`.
@@ -220,6 +233,10 @@ mod tests {
         assert!(!notify_enabled(false, Some("0")));
         assert!(!notify_enabled(false, Some("false")));
         assert!(notify_enabled(true, None));
+        assert!(notify_enabled_with_default(false, None, true));
+        assert!(!notify_enabled_with_default(false, Some("0"), true));
+        assert!(!notify_enabled_with_default(false, Some("false"), true));
+        assert!(notify_enabled_with_default(false, Some("1"), false));
         assert!(notify_enabled(true, Some("0")));
         assert!(notify_enabled(false, Some("1")));
         assert!(notify_enabled(false, Some("TRUE")));

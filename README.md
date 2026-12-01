@@ -80,6 +80,16 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | `o` | Jump to the real tmux pane (`switch-client`) and close popup |
 | `Esc` / `q` / `C-c` | Close popup |
 
+## Configuration
+
+`jeesh` is zero-config by default. To customize defaults, create `~/.config/jeesh/config.toml` (all keys are optional):
+
+```toml
+sort = "recent"      # "recent" (default) or "project"
+preview_lines = 500  # scrollback lines captured for preview scrolling
+notify = false       # enable desktop notifications for jeesh hook by default
+```
+
 ## Status hooks
 
 Without hooks configured, every pane still shows up with live output preview, prompting, approvals, and jumping, while its status badge stays a dim dot (`unknown`).
