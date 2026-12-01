@@ -68,6 +68,7 @@ CLI subcommands for scripts and hooks:
 
 ```sh
 jeesh init                  # wire Claude Code and agy hooks + print tmux binding
+jeesh web                   # start local browser console on http://127.0.0.1:7777
 jeesh list                  # aligned table of live claude and agy panes
 jeesh list --json           # machine-readable JSON snapshot
 jeesh capture %37           # raw ANSI capture of a target pane
@@ -92,6 +93,23 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | `N` | Open spawn picker to start a `claude` or `agy` window in a tmux session |
 | `o` | Jump to the real tmux pane (`switch-client`) and close popup |
 | `Esc` / `q` / `C-c` | Close popup |
+
+## Web UI
+
+Run `jeesh web` to open a local browser dashboard backed by the same core engine (no Node or external runtime required):
+
+```sh
+jeesh web                           # listen on http://127.0.0.1:7777
+jeesh web --port 8080               # custom port
+jeesh web --host 0.0.0.0 --port 7777 # bind to all interfaces (e.g. Tailscale)
+```
+
+Features:
+- Live SSE updates for agent status and ANSI-colored pane output.
+- Toggle between `Recent` and `Project` sidebar ordering, and between `Focus` (single pane) and `Grid` (multi-pane) views.
+- Send prompts, trigger `Accept` / `Reject` / `Stop`, and spawn new `claude` or `agy` windows in any tmux session.
+
+> **Security note:** `jeesh web` has no built-in authentication and can send input to your live tmux panes. It defaults to `127.0.0.1` for safety — if you pass `--host 0.0.0.0` or a non-loopback address, restrict access with a firewall or private network (such as Tailscale).
 
 ## Configuration
 
