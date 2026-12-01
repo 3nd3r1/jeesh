@@ -68,6 +68,8 @@ pub struct PaneInfo {
     pub cwd: String,
     pub title: String,
     pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_activity: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentKind>,
 }

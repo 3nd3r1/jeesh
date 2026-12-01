@@ -73,6 +73,7 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | `y` / `Enter` | Send `Enter` (accept) to selected pane |
 | `n` | Send `Escape` (reject) to selected pane |
 | `C-x` | Send `C-c` (interrupt) to selected pane |
+| `s` | Toggle sidebar sort (`recent` first / grouped by `project`) |
 | `C-u` / `C-d` or `PgUp` / `PgDn` | Scroll preview up or down (`G` snaps back to live bottom) |
 | `Tab` | Toggle full-width preview |
 | `N` | Open spawn picker to start a `claude` or `agy` window in a tmux session |

@@ -74,7 +74,7 @@ pub const FIELD_SEPARATOR: &str = "::jeesh::";
 
 /// Format string passed to `tmux list-panes -a -F`.
 ///
-/// `#{pane_title}` is placed last so `splitn(8, FIELD_SEPARATOR)` preserves arbitrary
+/// `#{pane_title}` is placed last so `splitn(9, FIELD_SEPARATOR)` preserves arbitrary
 /// pane titles verbatim.
 pub const LIST_PANES_FORMAT: &str = concat!(
     "#{pane_id}::jeesh::",
@@ -84,6 +84,7 @@ pub const LIST_PANES_FORMAT: &str = concat!(
     "#{pane_current_command}::jeesh::",
     "#{pane_pid}::jeesh::",
     "#{pane_current_path}::jeesh::",
+    "#{window_activity}::jeesh::",
     "#{pane_title}",
 );
 
@@ -564,10 +565,10 @@ pub fn parse_list_panes_output(stdout: &str) -> Result<Vec<PaneInfo>> {
 
 /// Parse a single formatted pane line from `tmux list-panes -a`.
 pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
-    let fields: Vec<&str> = line.splitn(8, FIELD_SEPARATOR).collect();
-    if fields.len() != 8 {
+    let fields: Vec<&str> = line.splitn(9, FIELD_SEPARATOR).collect();
+    if fields.len() != 9 {
         return Err(Error::Parse(format!(
-            "expected 8 fields in tmux pane row, got {}: {line:?}",
+            "expected 9 fields in tmux pane row, got {}: {line:?}",
             fields.len()
         )));
     }
@@ -583,7 +584,8 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
         .parse::<u32>()
         .map_err(|err| Error::Parse(format!("invalid pane_pid {:?}: {err}", fields[5])))?;
     let cwd = fields[6].to_string();
-    let title = fields[7].to_string();
+    let window_activity = fields[7].trim().parse::<u64>().ok().filter(|&ts| ts > 0);
+    let title = fields[8].to_string();
     let agent = AgentKind::from_command(&command);
 
     Ok(PaneInfo {
@@ -595,6 +597,7 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
         cwd,
         title,
         pid,
+        window_activity,
         agent,
     })
 }
@@ -731,9 +734,9 @@ mod tests {
     #[test]
     fn parses_panes_with_pipes_spaces_tabs_and_empty_titles() {
         let raw = format!(
-            "%12{s}keyboard{s}4{s}zsh{s}claude{s}7636{s}/home/ender/my project{s}✳ fix | pipe\t& spaces\n\
-             %7{s}jeesh{s}4{s}work{s}agy{s}6770{s}/home/ender/coding/jeesh{s}\n\
-             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}6559{s}/home/ender/dotfiles{s}~/dotfiles\n",
+            "%12{s}keyboard{s}4{s}zsh{s}claude{s}7636{s}/home/ender/my project{s}1775000123{s}✳ fix | pipe\t& spaces\n\
+             %7{s}jeesh{s}4{s}work{s}agy{s}6770{s}/home/ender/coding/jeesh{s}{s}\n\
+             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}6559{s}/home/ender/dotfiles{s}0{s}~/dotfiles\n",
             s = FIELD_SEPARATOR
         );
 
@@ -746,15 +749,18 @@ mod tests {
         assert_eq!(panes[0].window_name, "zsh");
         assert_eq!(panes[0].command, "claude");
         assert_eq!(panes[0].cwd, "/home/ender/my project");
+        assert_eq!(panes[0].window_activity, Some(1_775_000_123));
         assert_eq!(panes[0].title, "✳ fix | pipe\t& spaces");
         assert_eq!(panes[0].pid, 7636);
         assert_eq!(panes[0].agent, Some(AgentKind::Claude));
 
         assert_eq!(panes[1].pane_id, "%7");
+        assert_eq!(panes[1].window_activity, None);
         assert_eq!(panes[1].title, "");
         assert_eq!(panes[1].agent, Some(AgentKind::Agy));
 
         assert_eq!(panes[2].pane_id, "%0");
+        assert_eq!(panes[2].window_activity, None);
         assert_eq!(panes[2].agent, None);
     }
 
@@ -763,7 +769,7 @@ mod tests {
         assert!(parse_pane_line("too|few|fields").is_err());
 
         let bad_pid = format!(
-            "%1{s}main{s}0{s}w{s}agy{s}not-a-pid{s}/tmp{s}t",
+            "%1{s}main{s}0{s}w{s}agy{s}not-a-pid{s}/tmp{s}1700000000{s}t",
             s = FIELD_SEPARATOR
         );
         assert!(parse_pane_line(&bad_pid).is_err());

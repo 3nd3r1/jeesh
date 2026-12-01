@@ -35,6 +35,8 @@ pub struct AgentInstance {
     pub agent_role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_updated_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_activity: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -52,6 +54,26 @@ impl AgentInstance {
             return &self.title;
         }
         &self.window_name
+    }
+
+    /// Most recent activity timestamp in Unix seconds, combining hook state
+    /// updates and tmux window activity with a fallback to Claude `started_at`.
+    #[must_use]
+    pub fn last_activity_at(&self) -> Option<u64> {
+        let primary = [self.status_updated_at, self.window_activity]
+            .into_iter()
+            .flatten()
+            .map(normalize_unix_secs)
+            .max();
+        primary.or_else(|| self.started_at.map(normalize_unix_secs))
+    }
+}
+
+fn normalize_unix_secs(ts: u64) -> u64 {
+    if ts >= 1_000_000_000_000 {
+        ts / 1000
+    } else {
+        ts
     }
 }
 
@@ -121,6 +143,7 @@ pub fn enrich_and_sort(
                 started_at: claude.and_then(|s| s.started_at),
                 agent_role: claude.and_then(|s| s.agent.clone()),
                 status_updated_at,
+                window_activity: pane.window_activity,
                 message,
             })
         })
@@ -168,6 +191,7 @@ mod tests {
             cwd: format!("/home/ender/coding/{session}"),
             title: title.to_string(),
             pid,
+            window_activity: None,
             agent: AgentKind::from_command(cmd),
         }
     }

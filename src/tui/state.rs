@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -5,6 +6,34 @@ use jeesh::agent::AgentKind;
 use jeesh::discovery::AgentInstance;
 use jeesh::state::AgentStatus;
 use jeesh::tmux::{ControlKey, SessionInfo};
+
+/// Sidebar ordering mode for the popup TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortMode {
+    /// Flat list ordered by most recent activity first, with session shown inline.
+    #[default]
+    Recent,
+    /// Grouped by tmux session with session header rows.
+    Project,
+}
+
+impl SortMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::Project => "project",
+        }
+    }
+
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Recent => Self::Project,
+            Self::Project => Self::Recent,
+        }
+    }
+}
 
 /// Active interaction mode for the popup TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +90,7 @@ const PREVIEW_SCROLL_STEP: usize = 10;
 pub struct AppState {
     agents: Vec<AgentInstance>,
     rows: Vec<ListRow>,
+    sort_mode: SortMode,
     selected: Option<usize>,
     pending_select_pane: Option<String>,
     mode: InputMode,
@@ -85,6 +115,7 @@ impl AppState {
         Self {
             agents: Vec::new(),
             rows: Vec::new(),
+            sort_mode: SortMode::default(),
             selected: None,
             pending_select_pane: None,
             mode: InputMode::Normal,
@@ -114,6 +145,39 @@ impl AppState {
     #[must_use]
     pub fn rows(&self) -> &[ListRow] {
         &self.rows
+    }
+
+    #[must_use]
+    pub const fn sort_mode(&self) -> SortMode {
+        self.sort_mode
+    }
+
+    /// Switch sidebar sort mode and re-order live agents without losing the selected pane.
+    pub fn set_sort_mode(&mut self, mode: SortMode) {
+        if self.sort_mode == mode {
+            return;
+        }
+        self.sort_mode = mode;
+        if self.agents.is_empty() {
+            return;
+        }
+        let selected_pane = self.selected_agent().map(|a| a.pane_id.clone());
+        let agents = std::mem::take(&mut self.agents);
+        let (ordered, rows) = order_agents(agents, self.sort_mode);
+        self.agents = ordered;
+        self.rows = rows;
+        if let Some(pane_id) = selected_pane {
+            self.selected = self
+                .agents
+                .iter()
+                .position(|a| a.pane_id == pane_id)
+                .or(Some(0));
+        }
+    }
+
+    /// Toggle between `recent` (flat) and `project` (session-grouped) sort modes.
+    pub fn toggle_sort_mode(&mut self) {
+        self.set_sort_mode(self.sort_mode.toggle());
     }
 
     #[cfg(test)]
@@ -260,7 +324,7 @@ impl AppState {
         let prev_pane_id = self.selected_agent().map(|a| a.pane_id.clone());
         let prev_idx = self.selected;
 
-        let (ordered, rows) = group_and_order_agents(agents);
+        let (ordered, rows) = order_agents(agents, self.sort_mode);
         self.agents = ordered;
         self.rows = rows;
 
@@ -341,6 +405,10 @@ impl AppState {
                 AppAction::None
             }
             KeyCode::Char('q') | KeyCode::Esc if !ctrl && !is_repeat => AppAction::Quit,
+            KeyCode::Char('s') if !ctrl && !is_repeat => {
+                self.toggle_sort_mode();
+                AppAction::None
+            }
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
@@ -648,6 +716,37 @@ impl AppState {
     }
 }
 
+/// Order agents according to the active [`SortMode`].
+#[must_use]
+pub fn order_agents(
+    agents: Vec<AgentInstance>,
+    mode: SortMode,
+) -> (Vec<AgentInstance>, Vec<ListRow>) {
+    match mode {
+        SortMode::Recent => order_agents_recent(agents),
+        SortMode::Project => group_and_order_agents(agents),
+    }
+}
+
+/// Flat recent-first ordering based on latest activity (`status_updated_at` /
+/// tmux `window_activity` / `started_at`), with deterministic fallback ordering
+/// when timestamps are equal or absent.
+#[must_use]
+pub fn order_agents_recent(mut agents: Vec<AgentInstance>) -> (Vec<AgentInstance>, Vec<ListRow>) {
+    agents.sort_by(|a, b| {
+        Reverse(a.last_activity_at())
+            .cmp(&Reverse(b.last_activity_at()))
+            .then_with(|| a.status.cmp(&b.status))
+            .then_with(|| a.tmux_session.cmp(&b.tmux_session))
+            .then_with(|| a.window_index.cmp(&b.window_index))
+            .then_with(|| pane_numeric_id(&a.pane_id).cmp(&pane_numeric_id(&b.pane_id)))
+            .then_with(|| a.pane_id.cmp(&b.pane_id))
+    });
+
+    let rows = (0..agents.len()).map(ListRow::Agent).collect();
+    (agents, rows)
+}
+
 /// Group agents by tmux session, sorting sessions with `waiting` agents first
 /// (then best agent status, then session name), and ordering agents inside each
 /// session by `waiting -> working -> idle -> unknown`, window index, and pane ID.
@@ -742,6 +841,7 @@ mod tests {
             started_at: None,
             agent_role: None,
             status_updated_at: None,
+            window_activity: None,
             message: None,
         }
     }
@@ -755,6 +855,95 @@ mod tests {
     }
 
     #[test]
+    fn defaults_to_recent_first_ordering_with_activity_fallbacks() {
+        let mut oldest = make_agent("%1", "alpha", 1, AgentKind::Claude, AgentStatus::Working);
+        oldest.status_updated_at = Some(100);
+
+        let mut window_only = make_agent("%2", "zeta", 2, AgentKind::Agy, AgentStatus::Idle);
+        window_only.window_activity = Some(300);
+
+        let mut newest_hook = make_agent("%3", "beta", 0, AgentKind::Claude, AgentStatus::Idle);
+        newest_hook.status_updated_at = Some(500);
+        newest_hook.window_activity = Some(200);
+
+        let mut started_ms = make_agent("%4", "gamma", 1, AgentKind::Claude, AgentStatus::Unknown);
+        started_ms.started_at = Some(250_000_000_000_000); // ms -> 250_000_000_000s (newest if >= 1e12)
+        // Use a realistic Unix ms timestamp between 100s and 300s (e.g. 1_700_000_200_000 ms).
+        oldest.status_updated_at = Some(1_700_000_100);
+        started_ms.started_at = Some(1_700_000_200_000);
+        window_only.window_activity = Some(1_700_000_300);
+        newest_hook.status_updated_at = Some(1_700_000_500);
+        newest_hook.window_activity = Some(1_700_000_250);
+
+        let no_ts_working = make_agent("%5", "delta", 0, AgentKind::Agy, AgentStatus::Working);
+        let no_ts_idle = make_agent("%6", "alpha", 0, AgentKind::Agy, AgentStatus::Idle);
+
+        let state = AppState::from_agents(vec![
+            no_ts_idle,
+            oldest,
+            window_only,
+            no_ts_working,
+            newest_hook,
+            started_ms,
+        ]);
+
+        assert_eq!(state.sort_mode(), SortMode::Recent);
+        let pane_order: Vec<&str> = state.agents().iter().map(|a| a.pane_id.as_str()).collect();
+        assert_eq!(pane_order, vec!["%3", "%2", "%4", "%1", "%5", "%6"]);
+        assert_eq!(
+            state.rows(),
+            &[
+                ListRow::Agent(0),
+                ListRow::Agent(1),
+                ListRow::Agent(2),
+                ListRow::Agent(3),
+                ListRow::Agent(4),
+                ListRow::Agent(5),
+            ]
+        );
+        assert_eq!(state.selected_index(), Some(0));
+        assert_eq!(state.selected_row_index(), Some(0));
+    }
+
+    #[test]
+    fn toggle_sort_mode_switches_between_recent_and_project_preserving_selection() {
+        let mut a = make_agent("%1", "alpha", 0, AgentKind::Claude, AgentStatus::Idle);
+        a.status_updated_at = Some(500);
+        let mut b = make_agent("%2", "zeta", 0, AgentKind::Agy, AgentStatus::Working);
+        b.status_updated_at = Some(100);
+
+        let mut state = AppState::from_agents(vec![b, a]);
+        assert_eq!(state.sort_mode(), SortMode::Recent);
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
+
+        // Move selection to %2 (second in recent order).
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('j'))),
+            AppAction::SelectionChanged("%2".to_string())
+        );
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
+
+        // Toggle to Project mode with `s`: zeta (Working) moves to first group, selection stays on %2.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('s'))),
+            AppAction::None
+        );
+        assert_eq!(state.sort_mode(), SortMode::Project);
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
+        assert_eq!(state.selected_index(), Some(0));
+        assert!(matches!(state.rows()[0], ListRow::SessionHeader { .. }));
+
+        // Toggle back to Recent mode with `s`: %2 moves back to index 1, selection stays on %2.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('s'))),
+            AppAction::None
+        );
+        assert_eq!(state.sort_mode(), SortMode::Recent);
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
+        assert_eq!(state.selected_index(), Some(1));
+    }
+
+    #[test]
     fn groups_by_session_with_waiting_sessions_and_agents_first() {
         let agents = vec![
             make_agent("%1", "alpha", 1, AgentKind::Claude, AgentStatus::Idle),
@@ -764,7 +953,9 @@ mod tests {
             make_agent("%5", "alpha", 0, AgentKind::Claude, AgentStatus::Unknown),
         ];
 
-        let state = AppState::from_agents(agents);
+        let mut state = AppState::new();
+        state.set_sort_mode(SortMode::Project);
+        state.apply_agents(agents);
         let pane_order: Vec<&str> = state.agents().iter().map(|a| a.pane_id.as_str()).collect();
         // zeta has a Waiting agent so zeta comes first (Waiting %3 then Working %2),
         // then beta (Working %4), then alpha (Idle %1 then Unknown %5).
@@ -843,12 +1034,16 @@ mod tests {
 
     #[test]
     fn navigation_and_waiting_jump_wrap_around() {
-        let mut state = AppState::from_agents(vec![
-            make_agent("%1", "a", 0, AgentKind::Claude, AgentStatus::Waiting),
-            make_agent("%2", "a", 1, AgentKind::Claude, AgentStatus::Working),
-            make_agent("%3", "b", 0, AgentKind::Agy, AgentStatus::Waiting),
-            make_agent("%4", "c", 0, AgentKind::Agy, AgentStatus::Idle),
-        ]);
+        let mut a1 = make_agent("%1", "a", 0, AgentKind::Claude, AgentStatus::Waiting);
+        a1.status_updated_at = Some(400);
+        let mut a2 = make_agent("%2", "a", 1, AgentKind::Claude, AgentStatus::Working);
+        a2.status_updated_at = Some(300);
+        let mut a3 = make_agent("%3", "b", 0, AgentKind::Agy, AgentStatus::Waiting);
+        a3.status_updated_at = Some(200);
+        let mut a4 = make_agent("%4", "c", 0, AgentKind::Agy, AgentStatus::Idle);
+        a4.status_updated_at = Some(100);
+
+        let mut state = AppState::from_agents(vec![a1, a2, a3, a4]);
         // Order: %1 (Waiting), %2 (Working), %3 (Waiting), %4 (Idle)
 
         assert_eq!(state.selected_agent().unwrap().pane_id, "%1");

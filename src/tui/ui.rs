@@ -12,7 +12,7 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
 };
 
-use super::state::{AppState, InputMode, ListRow, SpawnPickerState, StatusNotice};
+use super::state::{AppState, InputMode, ListRow, SortMode, SpawnPickerState, StatusNotice};
 
 const NORMAL_HINTS: &[(&str, &str)] = &[
     ("j/k", "select"),
@@ -20,6 +20,7 @@ const NORMAL_HINTS: &[(&str, &str)] = &[
     ("y", "accept"),
     ("n", "reject"),
     ("C-x", "stop"),
+    ("s", "sort"),
     ("C-u/d", "scroll"),
     ("Tab", "full"),
     ("N", "new"),
@@ -126,6 +127,10 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
+    title_spans.push(Span::styled(
+        format!("· {} ", state.sort_mode().as_str()),
+        Style::default().fg(Color::DarkGray),
+    ));
 
     let block = panel_block(state.mode() == InputMode::Normal).title(Line::from(title_spans));
 
@@ -165,7 +170,11 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             } => ListItem::new(format_session_header(session, *total, *waiting)),
             ListRow::Agent(idx) => {
                 let is_selected = selected_row == Some(row_idx);
-                ListItem::new(format_agent_row(&state.agents()[*idx], is_selected))
+                ListItem::new(format_agent_row(
+                    &state.agents()[*idx],
+                    is_selected,
+                    state.sort_mode(),
+                ))
             }
         })
         .collect();
@@ -196,9 +205,12 @@ fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'s
     Line::from(spans)
 }
 
-fn format_agent_row(agent: &AgentInstance, selected: bool) -> Line<'static> {
+fn format_agent_row(agent: &AgentInstance, selected: bool, sort_mode: SortMode) -> Line<'static> {
     let (badge, badge_style) = status_indicator(agent.status);
-    let window = format!(":{}", agent.window_index);
+    let location = match sort_mode {
+        SortMode::Recent => format!("{}:{}", agent.tmux_session, agent.window_index),
+        SortMode::Project => format!(":{}", agent.window_index),
+    };
     let extra_name = distinct_display_name(agent);
 
     let marker = if selected {
@@ -231,7 +243,7 @@ fn format_agent_row(agent: &AgentInstance, selected: bool) -> Line<'static> {
         Span::raw(" "),
         Span::styled(agent.agent.as_str().to_string(), text_style),
         Span::raw(" "),
-        Span::styled(window, meta_style),
+        Span::styled(location, meta_style),
     ];
     if let Some(name) = extra_name {
         spans.push(Span::raw(" "));
@@ -716,6 +728,7 @@ mod tests {
             started_at: None,
             agent_role: None,
             status_updated_at: None,
+            window_activity: None,
             message: None,
         }
     }
@@ -765,15 +778,22 @@ mod tests {
         let buf = render_to_buffer(&state, 110, 24);
         let text = buffer_text(&buf);
 
-        assert!(text.contains("Agents · 2 · 1 waiting"));
-        assert!(text.contains("keyboard · 1 · 1 waiting"));
-        assert!(text.contains("jeesh · 1"));
-        assert!(text.contains("▎ ● wait claude :4 keyboard-6c"));
-        assert!(text.contains("· agy :4"));
+        assert!(text.contains("Agents · 2 · 1 waiting · recent"));
+        assert!(text.contains("▎ ● wait claude keyboard:4"));
+        assert!(text.contains("· agy jeesh:4"));
         assert!(text.contains("claude · waiting · keyboard:4 · keyboard-6c"));
         assert!(text.contains("Approve bash?"));
         assert!(text.contains("GREEN_OK plain text"));
         assert!(text.contains("Press i to prompt keyboard:4 (keyboard-6c)..."));
+
+        // Project-grouped mode renders session headers and compact `:window` rows.
+        state.set_sort_mode(SortMode::Project);
+        let project_text = buffer_text(&render_to_buffer(&state, 110, 24));
+        assert!(project_text.contains("Agents · 2 · 1 waiting · project"));
+        assert!(project_text.contains("keyboard · 1 · 1 waiting"));
+        assert!(project_text.contains("jeesh · 1"));
+        assert!(project_text.contains("▎ ● wait claude :4 keyboard-6c"));
+        assert!(project_text.contains("· agy :4"));
 
         // No raw pane IDs, noisy `unknown` text, or square-bracket UI clutter.
         assert!(!text.contains("%37"), "raw pane id leaked:\n{text}");
