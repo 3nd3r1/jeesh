@@ -13,9 +13,9 @@ fn jeesh() -> Command {
     Command::new(env!("CARGO_BIN_EXE_jeesh"))
 }
 
-fn write_fake_notify_send(bin_dir: &Path, log_file: &Path) {
+fn write_fake_bin(bin_dir: &Path, name: &str, log_file: &Path) {
     fs::create_dir_all(bin_dir).unwrap();
-    let script = bin_dir.join("notify-send");
+    let script = bin_dir.join(name);
     fs::write(
         &script,
         format!(
@@ -27,6 +27,10 @@ fn write_fake_notify_send(bin_dir: &Path, log_file: &Path) {
     let mut perms = fs::metadata(&script).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&script, perms).unwrap();
+}
+
+fn write_fake_notify_send(bin_dir: &Path, log_file: &Path) {
+    write_fake_bin(bin_dir, "notify-send", log_file);
 }
 
 fn run_hook_with_stdin(
@@ -182,6 +186,40 @@ fn hook_notify_degrades_gracefully_when_notify_send_and_tmux_missing() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
     assert!(runtime_dir.join("jeesh/%77.json").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hook_notify_falls_back_to_gdbus_when_notify_send_missing() {
+    let dir = std::env::temp_dir().join(format!("jeesh-gdbus-fallback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let runtime_dir = dir.join("runtime");
+    let bin_dir = dir.join("bin");
+    let log_file = dir.join("gdbus.log");
+    write_fake_bin(&bin_dir, "gdbus", &log_file);
+
+    // PATH only contains our fake `gdbus` (no `notify-send`).
+    let out = run_hook_with_stdin(
+        &["hook", "Notification", "--pane", "%88", "--notify"],
+        r#"{"hook_event_name":"Notification","message":"Approve edit?"}"#,
+        &runtime_dir,
+        bin_dir.to_str().unwrap(),
+        None,
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log.contains("org.freedesktop.Notifications.Notify")
+            && log.contains("jeesh: claude waiting")
+            && log.contains("Approve edit?"),
+        "unexpected gdbus log: {log:?}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

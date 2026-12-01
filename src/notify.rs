@@ -87,17 +87,74 @@ pub fn notify_send_args(notification: &Notification) -> Vec<String> {
     ]
 }
 
-/// Best-effort dispatch via `notify-send`.
+/// Build the argument vector passed to `gdbus call` as a fallback when
+/// `notify-send` is not installed on `PATH`.
+#[must_use]
+pub fn gdbus_notify_args(notification: &Notification) -> Vec<String> {
+    let urgency_byte = match notification.urgency {
+        "low" => 0,
+        "critical" => 2,
+        _ => 1,
+    };
+    vec![
+        "call".to_string(),
+        "--session".to_string(),
+        "--dest".to_string(),
+        "org.freedesktop.Notifications".to_string(),
+        "--object-path".to_string(),
+        "/org/freedesktop/Notifications".to_string(),
+        "--method".to_string(),
+        "org.freedesktop.Notifications.Notify".to_string(),
+        "--".to_string(),
+        gvariant_string("jeesh"),
+        "0".to_string(),
+        gvariant_string(""),
+        gvariant_string(&notification.summary),
+        gvariant_string(&notification.body),
+        "[]".to_string(),
+        format!("{{'urgency': <byte {urgency_byte}>}}"),
+        "-1".to_string(),
+    ]
+}
+
+fn gvariant_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Best-effort dispatch via `notify-send`, falling back to `gdbus` when
+/// `notify-send` is not available on `PATH`.
 ///
-/// Missing `notify-send` or notification daemon errors are ignored so agent
-/// hooks never fail or block.
+/// Missing tools or notification daemon errors are ignored so agent hooks
+/// never fail or block.
 pub fn dispatch_notify_send(notification: &Notification) {
-    let _ = Command::new("notify-send")
+    let result = Command::new("notify-send")
         .args(notify_send_args(notification))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+
+    if matches!(result, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
+        let _ = Command::new("gdbus")
+            .args(gdbus_notify_args(notification))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +277,16 @@ mod tests {
 
         let no_tmux = build_notification(&idle_no_msg, None);
         assert_eq!(no_tmux.body, "%10");
+
+        let gdbus_args = gdbus_notify_args(&notif);
+        assert_eq!(gdbus_args[0], "call");
+        assert_eq!(gdbus_args[7], "org.freedesktop.Notifications.Notify");
+        assert_eq!(gdbus_args[9], "\"jeesh\"");
+        assert_eq!(gdbus_args[12], "\"jeesh: claude waiting\"");
+        assert_eq!(gdbus_args[13], "\"keyboard:4 — Approve bash?\"");
+        assert_eq!(gdbus_args[15], "{'urgency': <byte 1>}");
+
+        let escaped = gvariant_string("say \"hi\" \\ [now]\n");
+        assert_eq!(escaped, "\"say \\\"hi\\\" \\\\ [now]\\n\"");
     }
 }

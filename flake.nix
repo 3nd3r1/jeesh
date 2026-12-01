@@ -47,7 +47,16 @@
 
             cargoLock.lockFile = ./Cargo.lock;
 
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.makeWrapper
+            ];
+
             nativeCheckInputs = [ pkgs.tmux ];
+
+            postInstall = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram $out/bin/jeesh \
+                --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.libnotify ]}
+            '';
 
             meta = {
               description = cargoToml.package.description;
