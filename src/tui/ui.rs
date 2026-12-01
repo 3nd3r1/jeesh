@@ -141,7 +141,7 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Style::default().fg(Color::DarkGray),
             )),
             Line::from(Span::styled(
-                "or q to close.",
+                "or Esc / q to close.",
                 Style::default().fg(Color::DarkGray),
             )),
         ])

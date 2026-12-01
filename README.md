@@ -59,12 +59,12 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | `]` / `[` | Jump to next or previous `waiting` agent |
 | `i` | Focus prompt bar (`Enter` sends, `Esc` cancels, `C-u` clears) |
 | `y` / `Enter` | Send `Enter` (accept) to selected pane |
-| `n` / `Esc` | Send `Escape` (reject) to selected pane |
+| `n` | Send `Escape` (reject) to selected pane |
 | `C-x` | Send `C-c` (interrupt) to selected pane |
 | `Tab` | Toggle full-width preview |
 | `N` | Open spawn picker to start a `claude` or `agy` window in a tmux session |
 | `o` | Jump to the real tmux pane (`switch-client`) and close popup |
-| `q` / `C-c` | Close popup |
+| `Esc` / `q` / `C-c` | Close popup |
 
 ## Status hooks
 

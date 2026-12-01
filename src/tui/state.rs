@@ -309,7 +309,7 @@ impl AppState {
             KeyCode::Char('x') if ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Interrupt)
             }
-            KeyCode::Char('q') if !ctrl && !is_repeat => AppAction::Quit,
+            KeyCode::Char('q') | KeyCode::Esc if !ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
@@ -331,7 +331,7 @@ impl AppState {
             KeyCode::Char('y') | KeyCode::Enter if !ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Accept)
             }
-            KeyCode::Char('n') | KeyCode::Esc if !ctrl && !is_repeat => {
+            KeyCode::Char('n') if !ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Reject)
             }
             KeyCode::Char('o') if !ctrl && !is_repeat => {
@@ -895,13 +895,6 @@ mod tests {
             }
         );
         assert_eq!(
-            state.handle_key_event(key(KeyCode::Esc)),
-            AppAction::SendControlKey {
-                pane_id: "%42".to_string(),
-                key: ControlKey::Reject,
-            }
-        );
-        assert_eq!(
             state.handle_key_event(ctrl_key('x')),
             AppAction::SendControlKey {
                 pane_id: "%42".to_string(),
@@ -909,6 +902,7 @@ mod tests {
             }
         );
         assert_eq!(state.handle_key_event(ctrl_key('c')), AppAction::Quit);
+        assert_eq!(state.handle_key_event(key(KeyCode::Esc)), AppAction::Quit);
         assert!(!state.full_width_preview());
         assert_eq!(state.handle_key_event(key(KeyCode::Tab)), AppAction::None);
         assert!(state.full_width_preview());
@@ -1009,6 +1003,7 @@ mod tests {
             AppAction::None
         );
         assert_eq!(state.handle_key_event(ctrl_key('c')), AppAction::Quit);
+        assert_eq!(state.handle_key_event(key(KeyCode::Esc)), AppAction::Quit);
     }
 
     #[test]
