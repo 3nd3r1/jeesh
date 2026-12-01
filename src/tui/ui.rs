@@ -113,17 +113,17 @@ fn panel_block(active: bool) -> Block<'static> {
 
 fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let total = state.agents().len();
-    let waiting = state.waiting_count();
+    let ready = state.ready_count();
 
     let mut title_spans = vec![
         Span::styled(" Agents ", Style::default().add_modifier(Modifier::BOLD)),
         Span::styled(format!("· {total} "), Style::default().fg(Color::Gray)),
     ];
-    if waiting > 0 {
+    if ready > 0 {
         title_spans.push(Span::styled(
-            format!("· {waiting} waiting "),
+            format!("· {ready} ready "),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -166,8 +166,8 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ListRow::SessionHeader {
                 session,
                 total,
-                waiting,
-            } => ListItem::new(format_session_header(session, *total, *waiting)),
+                ready,
+            } => ListItem::new(format_session_header(session, *total, *ready)),
             ListRow::Agent(idx) => {
                 let is_selected = selected_row == Some(row_idx);
                 ListItem::new(format_agent_row(
@@ -186,7 +186,7 @@ fn render_agent_list(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     frame.render_stateful_widget(list, area, &mut list_state);
 }
 
-fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'static> {
+fn format_session_header(session: &str, total: usize, ready: usize) -> Line<'static> {
     let mut spans = vec![
         Span::styled(
             session.to_string(),
@@ -194,11 +194,11 @@ fn format_session_header(session: &str, total: usize, waiting: usize) -> Line<'s
         ),
         Span::styled(format!(" · {total}"), Style::default().fg(Color::DarkGray)),
     ];
-    if waiting > 0 {
+    if ready > 0 {
         spans.push(Span::styled(
-            format!(" · {waiting} waiting"),
+            format!(" · {ready} ready"),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -261,15 +261,17 @@ fn format_agent_row(agent: &AgentInstance, selected: bool, sort_mode: SortMode) 
 
 fn status_indicator(status: AgentStatus) -> (&'static str, Style) {
     match status {
-        AgentStatus::Waiting => (
-            "● wait",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ),
         AgentStatus::Working => ("◐ work", Style::default().fg(Color::Cyan)),
-        AgentStatus::Idle => ("○ idle", Style::default().fg(Color::Green)),
+        AgentStatus::Waiting | AgentStatus::Idle => ("● ready", Style::default().fg(Color::Green)),
         AgentStatus::Unknown => ("·", Style::default().fg(Color::DarkGray)),
+    }
+}
+
+fn status_header_label(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Working => "working",
+        AgentStatus::Waiting | AgentStatus::Idle => "ready",
+        AgentStatus::Unknown => "unknown",
     }
 }
 
@@ -283,7 +285,7 @@ fn format_preview_title(agent: &AgentInstance, full_width: bool, scroll_up: u16)
         let (_, status_style) = status_indicator(agent.status);
         spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
         spans.push(Span::styled(
-            agent.status.as_str().to_string(),
+            status_header_label(agent.status).to_string(),
             status_style,
         ));
     }
@@ -553,9 +555,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         )),
         None => match state.mode() {
             InputMode::Normal => {
-                if state.waiting_count() > 0 {
+                if state.ready_count() > 0 {
                     let mut hints = Vec::with_capacity(NORMAL_HINTS.len() + 1);
-                    hints.push(("]", "next wait"));
+                    hints.push(("]", "next ready"));
                     hints.extend_from_slice(NORMAL_HINTS);
                     format_hint_bar(&hints)
                 } else {
@@ -778,10 +780,10 @@ mod tests {
         let buf = render_to_buffer(&state, 110, 24);
         let text = buffer_text(&buf);
 
-        assert!(text.contains("Agents · 2 · 1 waiting · recent"));
-        assert!(text.contains("▎ ● wait claude keyboard:4"));
+        assert!(text.contains("Agents · 2 · 1 ready · recent"));
+        assert!(text.contains("▎ ● ready claude keyboard:4"));
         assert!(text.contains("· agy jeesh:4"));
-        assert!(text.contains("claude · waiting · keyboard:4 · keyboard-6c"));
+        assert!(text.contains("claude · ready · keyboard:4 · keyboard-6c"));
         assert!(text.contains("Approve bash?"));
         assert!(text.contains("GREEN_OK plain text"));
         assert!(text.contains("Press i to prompt keyboard:4 (keyboard-6c)..."));
@@ -789,10 +791,10 @@ mod tests {
         // Project-grouped mode renders session headers and compact `:window` rows.
         state.set_sort_mode(SortMode::Project);
         let project_text = buffer_text(&render_to_buffer(&state, 110, 24));
-        assert!(project_text.contains("Agents · 2 · 1 waiting · project"));
-        assert!(project_text.contains("keyboard · 1 · 1 waiting"));
+        assert!(project_text.contains("Agents · 2 · 1 ready · project"));
+        assert!(project_text.contains("keyboard · 1 · 1 ready"));
         assert!(project_text.contains("jeesh · 1"));
-        assert!(project_text.contains("▎ ● wait claude :4 keyboard-6c"));
+        assert!(project_text.contains("▎ ● ready claude :4 keyboard-6c"));
         assert!(project_text.contains("· agy :4"));
 
         // No raw pane IDs, noisy `unknown` text, or square-bracket UI clutter.

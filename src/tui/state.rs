@@ -64,9 +64,15 @@ pub enum ListRow {
     SessionHeader {
         session: String,
         total: usize,
-        waiting: usize,
+        ready: usize,
     },
     Agent(usize),
+}
+
+/// Whether an agent's status represents being ready for user input (`waiting` or `idle`).
+#[must_use]
+pub const fn is_ready_status(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Waiting | AgentStatus::Idle)
 }
 
 /// Side-effect requested by pure key handling, executed by the TUI runtime.
@@ -201,10 +207,10 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn waiting_count(&self) -> usize {
+    pub fn ready_count(&self) -> usize {
         self.agents
             .iter()
-            .filter(|agent| agent.status == AgentStatus::Waiting)
+            .filter(|agent| is_ready_status(agent.status))
             .count()
     }
 
@@ -412,8 +418,8 @@ impl AppState {
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
-            KeyCode::Char(']') if !ctrl => self.jump_waiting(1),
-            KeyCode::Char('[') if !ctrl => self.jump_waiting(-1),
+            KeyCode::Char(']') if !ctrl => self.jump_ready(1),
+            KeyCode::Char('[') if !ctrl => self.jump_ready(-1),
             KeyCode::Tab if !is_repeat => {
                 self.full_width_preview = !self.full_width_preview;
                 AppAction::None
@@ -606,33 +612,33 @@ impl AppState {
         self.select_index(next)
     }
 
-    fn jump_waiting(&mut self, direction: isize) -> AppAction {
-        let waiting_indices: Vec<usize> = self
+    fn jump_ready(&mut self, direction: isize) -> AppAction {
+        let ready_indices: Vec<usize> = self
             .agents
             .iter()
             .enumerate()
-            .filter_map(|(idx, agent)| (agent.status == AgentStatus::Waiting).then_some(idx))
+            .filter_map(|(idx, agent)| is_ready_status(agent.status).then_some(idx))
             .collect();
 
-        if waiting_indices.is_empty() {
-            self.set_info("No waiting agents");
+        if ready_indices.is_empty() {
+            self.set_info("No ready agents");
             return AppAction::None;
         }
 
         let current = self.selected.unwrap_or(0);
         let target = if direction >= 0 {
-            waiting_indices
+            ready_indices
                 .iter()
                 .copied()
                 .find(|&idx| idx > current)
-                .unwrap_or(waiting_indices[0])
+                .unwrap_or(ready_indices[0])
         } else {
-            waiting_indices
+            ready_indices
                 .iter()
                 .copied()
                 .rev()
                 .find(|&idx| idx < current)
-                .unwrap_or(*waiting_indices.last().unwrap())
+                .unwrap_or(*ready_indices.last().unwrap())
         };
 
         self.clear_notice();
@@ -786,15 +792,12 @@ pub fn group_and_order_agents(agents: Vec<AgentInstance>) -> (Vec<AgentInstance>
     let mut rows = Vec::with_capacity(total_agents + groups.len());
 
     for (session, group) in groups {
-        let waiting = group
-            .iter()
-            .filter(|a| a.status == AgentStatus::Waiting)
-            .count();
+        let ready = group.iter().filter(|a| is_ready_status(a.status)).count();
         let total = group.len();
         rows.push(ListRow::SessionHeader {
             session,
             total,
-            waiting,
+            ready,
         });
         for agent in group {
             let idx = ordered.len();
@@ -967,20 +970,20 @@ mod tests {
                 ListRow::SessionHeader {
                     session: "zeta".to_string(),
                     total: 2,
-                    waiting: 1,
+                    ready: 1,
                 },
                 ListRow::Agent(0),
                 ListRow::Agent(1),
                 ListRow::SessionHeader {
                     session: "beta".to_string(),
                     total: 1,
-                    waiting: 0,
+                    ready: 0,
                 },
                 ListRow::Agent(2),
                 ListRow::SessionHeader {
                     session: "alpha".to_string(),
                     total: 2,
-                    waiting: 0,
+                    ready: 1,
                 },
                 ListRow::Agent(3),
                 ListRow::Agent(4),
@@ -988,7 +991,7 @@ mod tests {
         );
         assert_eq!(state.selected_index(), Some(0));
         assert_eq!(state.selected_row_index(), Some(1));
-        assert_eq!(state.waiting_count(), 1);
+        assert_eq!(state.ready_count(), 2);
     }
 
     #[test]
@@ -1033,18 +1036,18 @@ mod tests {
     }
 
     #[test]
-    fn navigation_and_waiting_jump_wrap_around() {
+    fn navigation_and_ready_jump_wrap_around() {
         let mut a1 = make_agent("%1", "a", 0, AgentKind::Claude, AgentStatus::Waiting);
         a1.status_updated_at = Some(400);
         let mut a2 = make_agent("%2", "a", 1, AgentKind::Claude, AgentStatus::Working);
         a2.status_updated_at = Some(300);
-        let mut a3 = make_agent("%3", "b", 0, AgentKind::Agy, AgentStatus::Waiting);
+        let mut a3 = make_agent("%3", "b", 0, AgentKind::Agy, AgentStatus::Idle);
         a3.status_updated_at = Some(200);
-        let mut a4 = make_agent("%4", "c", 0, AgentKind::Agy, AgentStatus::Idle);
+        let mut a4 = make_agent("%4", "c", 0, AgentKind::Agy, AgentStatus::Unknown);
         a4.status_updated_at = Some(100);
 
         let mut state = AppState::from_agents(vec![a1, a2, a3, a4]);
-        // Order: %1 (Waiting), %2 (Working), %3 (Waiting), %4 (Idle)
+        // Order: %1 (Waiting -> ready), %2 (Working), %3 (Idle -> ready), %4 (Unknown)
 
         assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
         // Clamp at top
@@ -1053,17 +1056,17 @@ mod tests {
             AppAction::None
         );
 
-        // Next waiting from %1 -> %3
+        // Next ready from %1 -> %3
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char(']'))),
             AppAction::SelectionChanged("%3".to_string())
         );
-        // Next waiting wraps %3 -> %1
+        // Next ready wraps %3 -> %1
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char(']'))),
             AppAction::SelectionChanged("%1".to_string())
         );
-        // Prev waiting wraps %1 -> %3
+        // Prev ready wraps %1 -> %3
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char('['))),
             AppAction::SelectionChanged("%3".to_string())
@@ -1083,13 +1086,13 @@ mod tests {
     }
 
     #[test]
-    fn waiting_jump_sets_notice_when_none_waiting() {
+    fn ready_jump_sets_notice_when_none_ready() {
         let mut state = AppState::from_agents(vec![make_agent(
             "%1",
             "a",
             0,
             AgentKind::Claude,
-            AgentStatus::Idle,
+            AgentStatus::Working,
         )]);
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char(']'))),
@@ -1097,7 +1100,7 @@ mod tests {
         );
         assert_eq!(
             state.notice(),
-            Some(&StatusNotice::Info("No waiting agents".to_string()))
+            Some(&StatusNotice::Info("No ready agents".to_string()))
         );
     }
 

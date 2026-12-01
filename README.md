@@ -68,7 +68,7 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | Key | Action |
 |---|---|
 | `j` / `k` or arrows | Select agent |
-| `]` / `[` | Jump to next or previous `waiting` agent |
+| `]` / `[` | Jump to next or previous `ready` agent |
 | `i` | Focus prompt bar (`Enter` sends, `Esc` cancels, `C-u` clears) |
 | `y` / `Enter` | Send `Enter` (accept) to selected pane |
 | `n` | Send `Escape` (reject) to selected pane |
@@ -121,7 +121,7 @@ Antigravity CLI (`~/.gemini/config/hooks.json`):
 
 - Discovery of live `claude` and `agy` panes across all tmux sessions via `tmux list-panes -a`.
 - Claude session name enrichment from `~/.claude/sessions/*.json` matched by tmux pane ID with PID fallback.
-- Live status badges (`waiting`, `working`, `idle`) from Claude Code and `agy` hooks, with stale file pruning and optional `notify-send` alerts for background panes.
+- Live status badges (`working` / `ready`, plus dim dot for `unknown`) from Claude Code and `agy` hooks, with explicit hook messages shown in the preview panel, stale file pruning, and optional desktop notifications for background panes.
 - Live ANSI preview via `tmux capture-pane -ep` polled every 300ms, anchored to recent bottom output, with `Tab` full-width mode.
 - Prompt delivery via named tmux buffer (`jeesh`) with bracketed paste (`paste-buffer -d -p`) and `Enter`, approval and interrupt keys via `send-keys`, pane spawning via `new-window`, and escape-hatch jump via `switch-client`.
 
