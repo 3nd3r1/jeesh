@@ -8,6 +8,7 @@ use cli::{Command, help_text, parse_args};
 use jeesh::config::load_config_or_default;
 use jeesh::discovery::{AgentInstance, discover_default_agents};
 use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
+use jeesh::init::{InitOptions, default_home_dir, format_init_report, run_init_in_home};
 use jeesh::notify::{
     NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus,
     notify_enabled_with_default, should_notify_transition,
@@ -44,6 +45,7 @@ fn run(command: Command) -> Result<(), Error> {
             println!("{NAME} {VERSION}");
             Ok(())
         }
+        Command::Init { dry_run, notify } => run_init(dry_run, notify),
         Command::Hook {
             event,
             agent,
@@ -55,6 +57,13 @@ fn run(command: Command) -> Result<(), Error> {
         Command::Send { pane, key, message } => run_send(&pane, key.as_deref(), message.as_deref()),
         Command::Tui => tui::run_tui(),
     }
+}
+
+fn run_init(dry_run: bool, notify: bool) -> Result<(), Error> {
+    let home = default_home_dir()?;
+    let results = run_init_in_home(&home, InitOptions { dry_run, notify })?;
+    print!("{}", format_init_report(&results, dry_run));
+    Ok(())
 }
 
 fn run_capture(pane: &str) -> Result<(), Error> {

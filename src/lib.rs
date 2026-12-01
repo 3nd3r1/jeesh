@@ -8,6 +8,7 @@ pub mod claude;
 pub mod config;
 pub mod discovery;
 pub mod hook;
+pub mod init;
 pub mod notify;
 pub mod state;
 pub mod tmux;

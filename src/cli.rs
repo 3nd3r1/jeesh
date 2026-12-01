@@ -3,6 +3,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Root,
+    Init,
     Hook,
     List,
     Capture,
@@ -12,6 +13,10 @@ pub enum HelpTopic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Tui,
+    Init {
+        dry_run: bool,
+        notify: bool,
+    },
     Hook {
         event: String,
         agent: Option<String>,
@@ -70,6 +75,7 @@ where
         "-h" | "--help" => Ok(Command::Help(HelpTopic::Root)),
         "-V" | "--version" => Ok(Command::Version),
         "help" => parse_help(rest),
+        "init" => parse_init(rest),
         "hook" => parse_hook(rest),
         "list" => parse_list(rest),
         "capture" => parse_capture(rest),
@@ -85,6 +91,7 @@ fn parse_help(args: &[String]) -> Result<Command, ParseError> {
     match args {
         [] => Ok(Command::Help(HelpTopic::Root)),
         [sub] => match sub.as_str() {
+            "init" => Ok(Command::Help(HelpTopic::Init)),
             "hook" => Ok(Command::Help(HelpTopic::Hook)),
             "list" => Ok(Command::Help(HelpTopic::List)),
             "capture" => Ok(Command::Help(HelpTopic::Capture)),
@@ -99,6 +106,27 @@ fn parse_help(args: &[String]) -> Result<Command, ParseError> {
             "too many arguments for help",
         )),
     }
+}
+
+fn parse_init(args: &[String]) -> Result<Command, ParseError> {
+    let mut dry_run = false;
+    let mut notify = true;
+
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::Init)),
+            "--dry-run" => dry_run = true,
+            "--no-notify" => notify = false,
+            other => {
+                return Err(ParseError::new(
+                    HelpTopic::Init,
+                    format!("unknown option for init: {other}"),
+                ));
+            }
+        }
+    }
+
+    Ok(Command::Init { dry_run, notify })
 }
 
 fn parse_hook(args: &[String]) -> Result<Command, ParseError> {
@@ -273,6 +301,7 @@ Usage:
   jeesh [COMMAND]
 
 Commands:
+  init              Configure Claude Code and agy hooks and print tmux binding
   hook <event>      Record an agent lifecycle hook event
   list              List discovered live agent panes
   capture <pane>    Capture live ANSI output from a target pane
@@ -284,6 +313,19 @@ Options:
   -V, --version     Print version
 
 Running `jeesh` with no command launches the interactive TUI."
+        }
+
+        HelpTopic::Init => {
+            "\
+Configure Claude Code and agy hooks automatically
+
+Usage:
+  jeesh init [--dry-run] [--no-notify]
+
+Options:
+  --dry-run         Preview hook config changes without writing files
+  --no-notify       Omit --notify from Stop and Notification hook commands
+  -h, --help        Print help"
         }
 
         HelpTopic::Hook => {
@@ -439,6 +481,30 @@ mod tests {
     fn send_rejects_key_and_message_together() {
         let err = parse_args(["send", "%10", "--key", "Enter", "hi"]).unwrap_err();
         assert_eq!(err.topic, HelpTopic::Send);
+    }
+
+    #[test]
+    fn parses_init_subcommand() {
+        assert_eq!(
+            parse_args(["init"]).unwrap(),
+            Command::Init {
+                dry_run: false,
+                notify: true,
+            }
+        );
+        assert_eq!(
+            parse_args(["init", "--dry-run", "--no-notify"]).unwrap(),
+            Command::Init {
+                dry_run: true,
+                notify: false,
+            }
+        );
+        assert_eq!(
+            parse_args(["init", "--help"]).unwrap(),
+            Command::Help(HelpTopic::Init)
+        );
+        let err = parse_args(["init", "--bogus"]).unwrap_err();
+        assert_eq!(err.topic, HelpTopic::Init);
     }
 
     #[test]
