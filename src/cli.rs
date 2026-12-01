@@ -1,9 +1,12 @@
 use std::fmt;
 
+use jeesh::web::{DEFAULT_HOST, DEFAULT_PORT};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpTopic {
     Root,
     Init,
+    Web,
     Hook,
     List,
     Capture,
@@ -16,6 +19,10 @@ pub enum Command {
     Init {
         dry_run: bool,
         notify: bool,
+    },
+    Web {
+        host: String,
+        port: u16,
     },
     Hook {
         event: String,
@@ -76,6 +83,7 @@ where
         "-V" | "--version" => Ok(Command::Version),
         "help" => parse_help(rest),
         "init" => parse_init(rest),
+        "web" => parse_web(rest),
         "hook" => parse_hook(rest),
         "list" => parse_list(rest),
         "capture" => parse_capture(rest),
@@ -92,6 +100,7 @@ fn parse_help(args: &[String]) -> Result<Command, ParseError> {
         [] => Ok(Command::Help(HelpTopic::Root)),
         [sub] => match sub.as_str() {
             "init" => Ok(Command::Help(HelpTopic::Init)),
+            "web" => Ok(Command::Help(HelpTopic::Web)),
             "hook" => Ok(Command::Help(HelpTopic::Hook)),
             "list" => Ok(Command::Help(HelpTopic::List)),
             "capture" => Ok(Command::Help(HelpTopic::Capture)),
@@ -127,6 +136,46 @@ fn parse_init(args: &[String]) -> Result<Command, ParseError> {
     }
 
     Ok(Command::Init { dry_run, notify })
+}
+
+fn parse_web(args: &[String]) -> Result<Command, ParseError> {
+    let mut host = DEFAULT_HOST.to_string();
+    let mut port = DEFAULT_PORT;
+    let mut i = 0;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::Web)),
+            "--host" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| ParseError::new(HelpTopic::Web, "missing value for --host"))?;
+                if value.trim().is_empty() {
+                    return Err(ParseError::new(HelpTopic::Web, "--host cannot be empty"));
+                }
+                host = value.clone();
+            }
+            "--port" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| ParseError::new(HelpTopic::Web, "missing value for --port"))?;
+                port = value.parse::<u16>().map_err(|_| {
+                    ParseError::new(HelpTopic::Web, format!("invalid port number: {value:?}"))
+                })?;
+            }
+            other => {
+                return Err(ParseError::new(
+                    HelpTopic::Web,
+                    format!("unknown option for web: {other}"),
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Web { host, port })
 }
 
 fn parse_hook(args: &[String]) -> Result<Command, ParseError> {
@@ -302,6 +351,7 @@ Usage:
 
 Commands:
   init              Configure Claude Code and agy hooks and print tmux binding
+  web               Start the local browser dashboard and HTTP/SSE API
   hook <event>      Record an agent lifecycle hook event
   list              List discovered live agent panes
   capture <pane>    Capture live ANSI output from a target pane
@@ -325,6 +375,19 @@ Usage:
 Options:
   --dry-run         Preview hook config changes without writing files
   --no-notify       Omit --notify from Stop and Notification hook commands
+  -h, --help        Print help"
+        }
+
+        HelpTopic::Web => {
+            "\
+Start the local browser dashboard and HTTP/SSE API
+
+Usage:
+  jeesh web [--host <addr>] [--port <port>]
+
+Options:
+  --host <addr>     Bind address (default: 127.0.0.1)
+  --port <port>     Bind port (default: 7777)
   -h, --help        Print help"
         }
 
@@ -505,6 +568,34 @@ mod tests {
         );
         let err = parse_args(["init", "--bogus"]).unwrap_err();
         assert_eq!(err.topic, HelpTopic::Init);
+    }
+
+    #[test]
+    fn parses_web_subcommand() {
+        assert_eq!(
+            parse_args(["web"]).unwrap(),
+            Command::Web {
+                host: DEFAULT_HOST.to_string(),
+                port: DEFAULT_PORT,
+            }
+        );
+        assert_eq!(
+            parse_args(["web", "--host", "0.0.0.0", "--port", "8080"]).unwrap(),
+            Command::Web {
+                host: "0.0.0.0".to_string(),
+                port: 8080,
+            }
+        );
+        assert_eq!(
+            parse_args(["web", "--help"]).unwrap(),
+            Command::Help(HelpTopic::Web)
+        );
+        assert_eq!(
+            parse_args(["web", "--port", "not-a-port"])
+                .unwrap_err()
+                .topic,
+            HelpTopic::Web
+        );
     }
 
     #[test]

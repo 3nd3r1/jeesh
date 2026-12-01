@@ -12,6 +12,7 @@ pub mod init;
 pub mod notify;
 pub mod state;
 pub mod tmux;
+pub mod web;
 
 use std::fmt;
 

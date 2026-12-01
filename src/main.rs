@@ -15,6 +15,7 @@ use jeesh::notify::{
 };
 use jeesh::state::StateStore;
 use jeesh::tmux::TmuxClient;
+use jeesh::web::run_web;
 use jeesh::{Error, NAME, VERSION};
 
 fn main() -> ExitCode {
@@ -46,6 +47,7 @@ fn run(command: Command) -> Result<(), Error> {
             Ok(())
         }
         Command::Init { dry_run, notify } => run_init(dry_run, notify),
+        Command::Web { host, port } => run_web(&host, port),
         Command::Hook {
             event,
             agent,

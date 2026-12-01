@@ -102,7 +102,7 @@ pub const PANE_ACTIVITY_FORMAT: &str = concat!(
 );
 
 /// Summary metadata for an existing tmux session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionInfo {
     pub name: String,
     pub path: String,
