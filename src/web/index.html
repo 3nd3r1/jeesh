@@ -3,214 +3,555 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>jeesh — tmux agent console</title>
+  <title>jeesh</title>
   <style>
     :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --panel-hover: #1f2630;
-      --panel-active: #1b2838;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --cyan: #58a6ff;
-      --green: #3fb950;
-      --yellow: #d29922;
-      --red: #f85149;
-      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --bg: #09090b;
+      --sidebar: #0c0c0e;
+      --surface: #111114;
+      --surface-hover: #18181c;
+      --surface-active: #1c1c22;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #ececef;
+      --text-secondary: #a1a1aa;
+      --muted: #71717a;
+      --dim: #52525b;
+      --ready: #34d399;
+      --working: #fbbf24;
+      --danger: #f87171;
+      --mono: ui-monospace, SFMono-Regular, "Geist Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Geist", "Inter", "Segoe UI", sans-serif;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; overflow: hidden; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
 
-    .app { display: grid; grid-template-columns: 290px 1fr; height: 100vh; }
+    /* Subtle dark scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.18); }
+
+    .app {
+      display: grid;
+      grid-template-columns: 264px 1fr;
+      height: 100vh;
+    }
 
     /* Sidebar */
     .sidebar {
-      display: flex; flex-direction: column;
-      background: var(--panel); border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
       min-height: 0;
+      user-select: none;
     }
-    .sidebar-header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 12px 14px; border-bottom: 1px solid var(--border); gap: 8px;
-    }
-    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: 0.02em; }
-    .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex-shrink: 0; }
-    .conn-dot.ok { background: var(--green); }
-    .conn-dot.err { background: var(--red); }
 
-    .sidebar-controls {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 8px 12px; border-bottom: 1px solid var(--border); gap: 6px;
-      font-size: 12px; color: var(--muted);
+    .sidebar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 44px;
+      padding: 0 12px 0 14px;
+      border-bottom: 1px solid var(--border);
     }
-    .segmented { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-    .segmented button {
-      border: none; background: transparent; color: var(--muted);
-      padding: 3px 9px; font-size: 12px; cursor: pointer;
-    }
-    .segmented button.active { background: var(--panel-active); color: var(--cyan); font-weight: 600; }
 
-    .agent-list { flex: 1; overflow-y: auto; padding: 6px; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+
+    .conn-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--working);
+      transition: background 120ms ease;
+    }
+    .conn-dot.ok { background: var(--ready); }
+    .conn-dot.err { background: var(--danger); }
+
+    .icon-btn {
+      background: transparent;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      height: 26px;
+      padding: 0 8px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+    }
+    .icon-btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .icon-btn.active {
+      background: var(--surface-active);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .sidebar-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px 6px 14px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .sort-toggle {
+      display: inline-flex;
+      gap: 2px;
+    }
+    .sort-toggle button {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: color 100ms ease, background 100ms ease;
+    }
+    .sort-toggle button:hover { color: var(--text-secondary); }
+    .sort-toggle button.active {
+      color: var(--text);
+      background: var(--surface-active);
+    }
+
+    .agent-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 8px 12px;
+    }
+
     .session-header {
-      padding: 10px 8px 4px; font-size: 11px; font-weight: 700;
-      text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
-      display: flex; justify-content: space-between;
+      padding: 12px 8px 4px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      letter-spacing: 0.01em;
     }
-    .session-header .ready-pill { color: var(--green); text-transform: none; font-weight: 600; }
+    .session-header:first-child { padding-top: 4px; }
 
     .agent-row {
-      display: flex; align-items: center; gap: 8px;
-      padding: 8px 10px; border-radius: 6px; cursor: pointer;
-      border-left: 3px solid transparent; margin-bottom: 2px;
-      transition: background 0.1s ease;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 1px;
+      transition: background 100ms ease;
     }
-    .agent-row:hover { background: var(--panel-hover); }
-    .agent-row.selected { background: var(--panel-active); border-left-color: var(--cyan); }
-    .badge { font-family: var(--mono); font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
-    .badge.ready { color: var(--green); }
-    .badge.work { color: var(--cyan); }
-    .badge.unknown { color: var(--muted); }
-    .agent-meta { min-width: 0; flex: 1; }
-    .agent-top { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .agent-kind { font-weight: 600; font-size: 13px; }
-    .agent-loc { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-    .agent-name { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .agent-row:hover { background: var(--surface-hover); }
+    .agent-row.selected { background: var(--surface-active); }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      margin-top: 6px;
+      flex-shrink: 0;
+      background: var(--dim);
+    }
+    .status-dot.ready { background: var(--ready); }
+    .status-dot.work {
+      background: var(--working);
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .agent-body { min-width: 0; flex: 1; }
+    .agent-line1 {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agent-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .agent-row:not(.selected) .agent-title { color: #d4d4d8; }
+    .agent-time {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--dim);
+      flex-shrink: 0;
+    }
+    .agent-line2 {
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
 
     /* Main Workspace */
-    .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-    .topbar {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 16px; border-bottom: 1px solid var(--border);
-      background: var(--panel); gap: 12px; flex-wrap: wrap;
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
     }
-    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-    .topbar-title { font-weight: 600; font-size: 14px; }
-    .topbar-sub { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-    .hook-msg {
-      font-size: 12px; color: var(--yellow); background: rgba(210, 153, 34, 0.12);
-      border: 1px solid rgba(210, 153, 34, 0.35); border-radius: 999px;
-      padding: 2px 10px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-    .btn {
-      background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500;
-      cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 44px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-shrink: 0;
     }
-    .btn:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
-    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn.primary { background: #1f6feb; border-color: #388bfd; color: #fff; }
-    .btn.primary:hover:not(:disabled) { background: #388bfd; color: #fff; }
-    .btn.accept { border-color: rgba(63, 185, 80, 0.5); color: var(--green); }
-    .btn.accept:hover:not(:disabled) { background: rgba(63, 185, 80, 0.12); }
-    .btn.reject { border-color: rgba(210, 153, 34, 0.5); color: var(--yellow); }
-    .btn.reject:hover:not(:disabled) { background: rgba(210, 153, 34, 0.12); }
-    .btn.stop { border-color: rgba(248, 81, 73, 0.5); color: var(--red); }
-    .btn.stop:hover:not(:disabled) { background: rgba(248, 81, 73, 0.12); }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .topbar-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-sep { color: var(--dim); }
+    .topbar-sub {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hook-note {
+      font-size: 11.5px;
+      color: var(--working);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
 
     .banner {
-      padding: 7px 16px; font-size: 12px; display: none;
-      align-items: center; justify-content: space-between;
+      padding: 6px 16px;
+      font-size: 12px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
     }
     .banner.show { display: flex; }
-    .banner.warn { background: rgba(210, 153, 34, 0.15); color: var(--yellow); border-bottom: 1px solid rgba(210, 153, 34, 0.3); }
-    .banner.err { background: rgba(248, 81, 73, 0.15); color: var(--red); border-bottom: 1px solid rgba(248, 81, 73, 0.3); }
+    .banner.warn { background: rgba(251, 191, 36, 0.08); color: var(--working); }
+    .banner.err { background: rgba(248, 113, 113, 0.08); color: var(--danger); }
 
-    /* Terminal Views */
-    .viewport { flex: 1; min-height: 0; position: relative; overflow: hidden; display: flex; flex-direction: column; }
-    .term-wrap { flex: 1; overflow-y: auto; padding: 14px 18px; background: var(--bg); }
+    /* Terminal Viewport */
+    .viewport {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .term-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 24px 20px;
+    }
+
     .term {
-      font-family: var(--mono); font-size: 13px; line-height: 1.42;
-      white-space: pre-wrap; word-break: break-word; color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #d4d4d8;
+      max-width: 110ch;
     }
+
     .jump-live {
-      position: absolute; right: 20px; bottom: 16px;
-      background: var(--panel); color: var(--cyan); border: 1px solid var(--cyan);
-      border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600;
-      cursor: pointer; display: none; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+      position: absolute;
+      right: 20px;
+      bottom: 14px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: none;
+      transition: background 100ms ease;
     }
+    .jump-live:hover { background: var(--surface-hover); }
     .jump-live.show { display: inline-flex; }
 
-    /* Multi-pane grid */
+    /* Multi-pane Grid */
     .grid-view {
-      flex: 1; overflow-y: auto; padding: 12px;
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-      gap: 12px; align-content: start;
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 10px;
+      align-content: start;
     }
     .grid-card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-      display: flex; flex-direction: column; height: 360px; overflow: hidden;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      height: 360px;
+      overflow: hidden;
+      transition: border-color 100ms ease;
     }
-    .grid-card.selected { border-color: var(--cyan); }
+    .grid-card.selected { border-color: var(--border-strong); }
     .grid-card-head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 7px 10px; border-bottom: 1px solid var(--border); gap: 8px;
-      cursor: pointer; font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 34px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      gap: 8px;
     }
-    .grid-card-body { flex: 1; overflow-y: auto; padding: 10px 12px; background: var(--bg); }
-    .grid-card-body .term { font-size: 12px; }
+    .grid-card-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .grid-card-title .status-dot { margin-top: 0; }
+    .grid-card-actions { display: flex; gap: 2px; }
+    .grid-card-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      background: var(--bg);
+    }
+    .grid-card-body .term { font-size: 11.5px; }
 
     .empty-state {
-      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      color: var(--muted); text-align: center; padding: 32px; gap: 10px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      text-align: center;
+      padding: 32px;
+      gap: 8px;
     }
-    .empty-state h2 { color: var(--text); font-size: 16px; }
-    .empty-state code { font-family: var(--mono); background: var(--panel); padding: 2px 6px; border-radius: 4px; }
+    .empty-state h2 { color: var(--text); font-size: 14px; font-weight: 500; }
+    .empty-state code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--text-secondary);
+    }
 
-    /* Prompt Composer */
+    /* Inset Composer (T3 Code / Linear style) */
+    .composer-shell {
+      padding: 10px 20px 14px;
+      flex-shrink: 0;
+    }
+
     .composer {
-      display: flex; gap: 8px; padding: 10px 14px;
-      background: var(--panel); border-top: 1px solid var(--border); align-items: flex-end;
+      max-width: 110ch;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: border-color 120ms ease;
     }
+    .composer:focus-within { border-color: var(--border-strong); }
+
     .composer textarea {
-      flex: 1; resize: none; background: var(--bg); color: var(--text);
-      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
-      font-family: var(--mono); font-size: 13px; line-height: 1.4; min-height: 38px; max-height: 140px;
+      width: 100%;
+      resize: none;
+      background: transparent;
+      color: var(--text);
+      border: none;
+      outline: none;
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      min-height: 22px;
+      max-height: 140px;
     }
-    .composer textarea:focus { outline: none; border-color: var(--cyan); }
+    .composer textarea::placeholder { color: var(--dim); }
+
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .quick-keys {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .key-btn {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-family: var(--sans);
+      font-size: 11.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 100ms ease, color 100ms ease;
+    }
+    .key-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+    .key-btn.accept:hover:not(:disabled) { color: var(--ready); }
+    .key-btn.reject:hover:not(:disabled) { color: var(--working); }
+    .key-btn.stop:hover:not(:disabled) { color: var(--danger); }
+    .key-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .key-btn kbd {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--dim);
+    }
+
+    .send-btn {
+      background: var(--text);
+      color: var(--bg);
+      border: none;
+      border-radius: 6px;
+      height: 26px;
+      padding: 0 11px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 100ms ease;
+    }
+    .send-btn:hover:not(:disabled) { opacity: 0.88; }
+    .send-btn:disabled { opacity: 0.25; cursor: not-allowed; }
 
     /* Spawn Modal */
     .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
-      display: none; align-items: center; justify-content: center; z-index: 50;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
     }
     .modal-backdrop.show { display: flex; }
     .modal {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      width: 380px; max-width: 92vw; padding: 18px; display: flex; flex-direction: column; gap: 14px;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      width: 360px;
+      max-width: 92vw;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
     }
-    .modal h3 { font-size: 15px; }
-    .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+    .modal h3 { font-size: 13.5px; font-weight: 600; }
+    .field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--muted); }
     .field select {
-      background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 7px 9px; font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-size: 12.5px;
+      outline: none;
     }
-    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
 
     @media (max-width: 820px) {
-      .app { grid-template-columns: 1fr; grid-template-rows: 210px 1fr; }
+      .app { grid-template-columns: 1fr; grid-template-rows: 200px 1fr; }
       .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+      .term-wrap { padding: 12px 14px; }
+      .composer-shell { padding: 8px 12px 10px; }
     }
   </style>
 </head>
 <body>
   <div class="app">
     <aside class="sidebar">
-      <div class="sidebar-header">
+      <div class="sidebar-top">
         <div class="brand">
           <span id="connDot" class="conn-dot" title="Connecting…"></span>
           <span>jeesh</span>
         </div>
-        <button id="openSpawnBtn" class="btn primary" type="button">+ New</button>
+        <button id="openSpawnBtn" class="icon-btn" type="button">+ New</button>
       </div>
-      <div class="sidebar-controls">
-        <span id="agentCount">0 agents</span>
-        <div class="segmented" role="group" aria-label="Sort order">
+      <div class="sidebar-bar">
+        <span id="agentCount">0 threads</span>
+        <div class="sort-toggle" role="group" aria-label="Sort order">
           <button id="sortRecentBtn" class="active" type="button">Recent</button>
           <button id="sortProjectBtn" type="button">Project</button>
         </div>
@@ -221,27 +562,23 @@
     <main class="main">
       <div class="topbar">
         <div class="topbar-left">
-          <span id="activeTitle" class="topbar-title">No agent selected</span>
+          <span id="activeTitle" class="topbar-title">No thread selected</span>
+          <span id="activeSep" class="topbar-sep" style="display:none">/</span>
           <span id="activeSub" class="topbar-sub"></span>
-          <span id="activeMsg" class="hook-msg" style="display:none"></span>
+          <span id="activeMsg" class="hook-note" style="display:none"></span>
         </div>
-        <div class="topbar-actions">
-          <div class="segmented" role="group" aria-label="View mode">
-            <button id="viewFocusBtn" class="active" type="button">Focus</button>
-            <button id="viewGridBtn" type="button">Grid</button>
-          </div>
-          <button id="acceptBtn" class="btn accept" type="button" title="Send Enter" disabled>Accept ↵</button>
-          <button id="rejectBtn" class="btn reject" type="button" title="Send Escape" disabled>Reject</button>
-          <button id="stopBtn" class="btn stop" type="button" title="Send Ctrl-C" disabled>Stop ^C</button>
+        <div class="topbar-right">
+          <button id="viewFocusBtn" class="icon-btn active" type="button">Focus</button>
+          <button id="viewGridBtn" class="icon-btn" type="button">Grid</button>
         </div>
       </div>
 
       <div id="connBanner" class="banner warn">
-        <span>Disconnected from jeesh server — reconnecting…</span>
+        <span>Connection lost — reconnecting…</span>
       </div>
       <div id="errBanner" class="banner err">
         <span id="errText"></span>
-        <button id="dismissErrBtn" class="btn" type="button">Dismiss</button>
+        <button id="dismissErrBtn" class="icon-btn" type="button">Dismiss</button>
       </div>
 
       <div class="viewport">
@@ -252,34 +589,43 @@
         <div id="focusWrap" class="term-wrap" style="display:none">
           <pre id="focusTerm" class="term"></pre>
         </div>
-        <button id="jumpLiveBtn" class="jump-live" type="button">↓ Jump to live</button>
+        <button id="jumpLiveBtn" class="jump-live" type="button">↓ Jump to bottom</button>
         <div id="gridView" class="grid-view" style="display:none"></div>
       </div>
 
-      <form id="composerForm" class="composer">
-        <textarea id="promptInput" rows="1" placeholder="Select an agent to send a prompt (Enter sends, Shift+Enter newline)…" disabled></textarea>
-        <button id="sendBtn" class="btn primary" type="submit" disabled>Send</button>
-      </form>
+      <div class="composer-shell">
+        <form id="composerForm" class="composer">
+          <textarea id="promptInput" rows="1" placeholder="Send a message…" disabled></textarea>
+          <div class="composer-foot">
+            <div class="quick-keys">
+              <button id="acceptBtn" class="key-btn accept" type="button" title="Send Enter" disabled>Accept <kbd>↵</kbd></button>
+              <button id="rejectBtn" class="key-btn reject" type="button" title="Send Escape" disabled>Reject <kbd>Esc</kbd></button>
+              <button id="stopBtn" class="key-btn stop" type="button" title="Send Ctrl-C" disabled>Stop <kbd>^C</kbd></button>
+            </div>
+            <button id="sendBtn" class="send-btn" type="submit" disabled>Send</button>
+          </div>
+        </form>
+      </div>
     </main>
   </div>
 
   <div id="spawnModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="spawnTitle">
     <div class="modal">
-      <h3 id="spawnTitle">Spawn new agent window</h3>
+      <h3 id="spawnTitle">New agent window</h3>
       <label class="field">
-        <span>tmux session</span>
+        <span>Session</span>
         <select id="spawnSession"></select>
       </label>
       <label class="field">
         <span>Agent</span>
         <select id="spawnAgent">
-          <option value="claude">claude (Claude Code)</option>
-          <option value="agy">agy (Antigravity CLI)</option>
+          <option value="claude">claude</option>
+          <option value="agy">agy</option>
         </select>
       </label>
       <div class="modal-footer">
-        <button id="cancelSpawnBtn" class="btn" type="button">Cancel</button>
-        <button id="confirmSpawnBtn" class="btn primary" type="button">Spawn</button>
+        <button id="cancelSpawnBtn" class="icon-btn" type="button">Cancel</button>
+        <button id="confirmSpawnBtn" class="send-btn" type="button">Launch</button>
       </div>
     </div>
   </div>
@@ -289,8 +635,8 @@
       const state = {
         agents: [],
         selectedPane: null,
-        sortMode: "recent", // "recent" | "project"
-        viewMode: "focus",  // "focus" | "grid"
+        sortMode: "recent",
+        viewMode: "focus",
         previews: new Map(),
         eventSource: null,
         subscribedKey: "",
@@ -311,6 +657,7 @@
         viewFocusBtn: $("viewFocusBtn"),
         viewGridBtn: $("viewGridBtn"),
         activeTitle: $("activeTitle"),
+        activeSep: $("activeSep"),
         activeSub: $("activeSub"),
         activeMsg: $("activeMsg"),
         acceptBtn: $("acceptBtn"),
@@ -342,6 +689,15 @@
         return normalizeUnixSecs(ts) ?? 0;
       }
 
+      function formatRelTime(ts) {
+        if (!ts) return "";
+        const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 45) return "now";
+        if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+        if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+        return `${Math.floor(diff / 86400)}d`;
+      }
+
       function statusRank(status) {
         if (status === "waiting") return 0;
         if (status === "working") return 1;
@@ -349,20 +705,18 @@
         return 3;
       }
 
-      function isReady(status) {
-        return status === "waiting" || status === "idle";
-      }
-
-      function statusBadge(status) {
-        if (status === "working") return { cls: "work", text: "◐ work", label: "working" };
-        if (isReady(status)) return { cls: "ready", text: "● ready", label: "ready" };
-        return { cls: "unknown", text: "·", label: "unknown" };
+      function dotClass(status) {
+        if (status === "working") return "work";
+        if (status === "waiting" || status === "idle") return "ready";
+        return "";
       }
 
       function displayName(agent) {
-        const cand = (agent.session_name || agent.title || agent.window_name || "").trim();
-        if (!cand || cand.toLowerCase() === String(agent.agent || "").toLowerCase()) return "";
-        return cand;
+        const raw = (agent.session_name || agent.title || "").trim().replace(/^[✳●◐○]\s*/, "");
+        if (!raw || raw.toLowerCase() === String(agent.agent || "").toLowerCase() || raw === "agy -c") {
+          return "";
+        }
+        return raw;
       }
 
       function paneNum(paneId) {
@@ -382,7 +736,6 @@
           );
           return list;
         }
-        // Project grouped: sessions with waiting/best status first, then alphabetical.
         const bySession = new Map();
         for (const a of list) {
           if (!bySession.has(a.tmux_session)) bySession.set(a.tmux_session, []);
@@ -415,12 +768,12 @@
 
       /* Pure-JS ANSI SGR -> safe HTML converter */
       const ANSI_16 = [
-        "#21262d", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
-        "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
+        "#27272a", "#f87171", "#4ade80", "#fbbf24", "#60a5fa", "#c084fc", "#22d3ee", "#d4d4d8",
+        "#71717a", "#fca5a5", "#86efac", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#fafafa",
       ];
 
       function ansi256(n) {
-        if (n < 16) return ANSI_16[n] || "#e6edf3";
+        if (n < 16) return ANSI_16[n] || "#ececef";
         if (n < 232) {
           const idx = n - 16;
           const r = Math.floor(idx / 36);
@@ -443,7 +796,6 @@
       }
 
       function ansiToHtml(raw) {
-        // Strip OSC sequences and non-SGR CSI sequences, keep SGR (\x1b[...m).
         const cleaned = String(raw || "")
           .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
           .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, "");
@@ -504,12 +856,12 @@
           }
 
           const styles = [];
-          const effFg = inverse ? (bg || "#0d1117") : fg;
-          const effBg = inverse ? (fg || "#e6edf3") : bg;
+          const effFg = inverse ? (bg || "#09090b") : fg;
+          const effBg = inverse ? (fg || "#ececef") : bg;
           if (effFg) styles.push(`color:${effFg}`);
           if (effBg) styles.push(`background:${effBg}`);
-          if (bold) styles.push("font-weight:700");
-          if (dim) styles.push("opacity:0.65");
+          if (bold) styles.push("font-weight:600");
+          if (dim) styles.push("opacity:0.55");
           if (italic) styles.push("font-style:italic");
           if (underline) styles.push("text-decoration:underline");
 
@@ -519,57 +871,55 @@
         return out;
       }
 
+      function rowHeading(agent) {
+        const name = displayName(agent);
+        if (state.sortMode === "project") {
+          return name || `${agent.agent} :${agent.window_index}`;
+        }
+        return name ? `${agent.tmux_session} · ${name}` : agent.tmux_session;
+      }
+
+      function rowSubtext(agent) {
+        const msg = (agent.message || "").trim();
+        if (msg) return msg;
+        return `${agent.agent} · :${agent.window_index}`;
+      }
+
       function renderSidebar() {
         const list = orderedAgents();
-        const readyCount = list.filter((a) => isReady(a.status)).length;
-        els.agentCount.textContent = `${list.length} agent${list.length === 1 ? "" : "s"}${readyCount ? ` · ${readyCount} ready` : ""}`;
+        els.agentCount.textContent = `${list.length} thread${list.length === 1 ? "" : "s"}`;
 
         els.agentList.innerHTML = "";
         if (list.length === 0) {
           const empty = document.createElement("div");
-          empty.style.cssText = "padding:16px 10px;color:var(--muted);font-size:12px;";
-          empty.textContent = "No live claude or agy panes.";
+          empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:12px;";
+          empty.textContent = "No live panes.";
           els.agentList.appendChild(empty);
           return;
         }
 
         let lastSession = null;
-        const sessionTotals = new Map();
-        const sessionReady = new Map();
-        for (const a of list) {
-          sessionTotals.set(a.tmux_session, (sessionTotals.get(a.tmux_session) || 0) + 1);
-          if (isReady(a.status)) {
-            sessionReady.set(a.tmux_session, (sessionReady.get(a.tmux_session) || 0) + 1);
-          }
-        }
-
         for (const agent of list) {
           if (state.sortMode === "project" && agent.tmux_session !== lastSession) {
             lastSession = agent.tmux_session;
             const hdr = document.createElement("div");
             hdr.className = "session-header";
-            const readyInSession = sessionReady.get(agent.tmux_session) || 0;
-            hdr.innerHTML = `<span>${escapeHtml(agent.tmux_session)} · ${sessionTotals.get(agent.tmux_session)}</span>` +
-              (readyInSession ? `<span class="ready-pill">${readyInSession} ready</span>` : "");
+            hdr.textContent = agent.tmux_session;
             els.agentList.appendChild(hdr);
           }
 
           const row = document.createElement("div");
           row.className = "agent-row" + (agent.pane_id === state.selectedPane ? " selected" : "");
-          const badge = statusBadge(agent.status);
-          const loc = state.sortMode === "recent"
-            ? `${agent.tmux_session}:${agent.window_index}`
-            : `:${agent.window_index}`;
-          const name = displayName(agent);
+          const rel = formatRelTime(lastActivity(agent));
 
           row.innerHTML = `
-            <span class="badge ${badge.cls}">${badge.text}</span>
-            <div class="agent-meta">
-              <div class="agent-top">
-                <span class="agent-kind">${escapeHtml(agent.agent)}</span>
-                <span class="agent-loc">${escapeHtml(loc)}</span>
+            <span class="status-dot ${dotClass(agent.status)}"></span>
+            <div class="agent-body">
+              <div class="agent-line1">
+                <span class="agent-title">${escapeHtml(rowHeading(agent))}</span>
+                ${rel ? `<span class="agent-time">${escapeHtml(rel)}</span>` : ""}
               </div>
-              ${name ? `<div class="agent-name">${escapeHtml(name)}</div>` : ""}
+              <div class="agent-line2">${escapeHtml(rowSubtext(agent))}</div>
             </div>
           `;
           row.addEventListener("click", () => selectPane(agent.pane_id));
@@ -587,24 +937,26 @@
         els.sendBtn.disabled = !hasAgent;
 
         if (!agent) {
-          els.activeTitle.textContent = "No agent selected";
+          els.activeTitle.textContent = "No thread selected";
+          els.activeSep.style.display = "none";
           els.activeSub.textContent = "";
           els.activeMsg.style.display = "none";
-          els.promptInput.placeholder = "Select an agent to send a prompt…";
+          els.promptInput.placeholder = "Select a thread to send a message…";
           return;
         }
 
-        const badge = statusBadge(agent.status);
         const name = displayName(agent);
-        els.activeTitle.textContent = `${agent.agent} · ${badge.label}`;
-        els.activeSub.textContent = `${agent.tmux_session}:${agent.window_index}${name ? ` · ${name}` : ""}`;
-        if (agent.message && agent.message.trim()) {
-          els.activeMsg.textContent = agent.message.trim();
-          els.activeMsg.style.display = "inline-block";
+        els.activeTitle.textContent = name ? `${agent.tmux_session} · ${name}` : agent.tmux_session;
+        els.activeSep.style.display = "inline";
+        els.activeSub.textContent = `${agent.agent} :${agent.window_index}`;
+
+        if (agent.status === "waiting" && agent.message && agent.message.trim()) {
+          els.activeMsg.textContent = `· ${agent.message.trim()}`;
+          els.activeMsg.style.display = "inline";
         } else {
           els.activeMsg.style.display = "none";
         }
-        els.promptInput.placeholder = `Prompt ${agent.tmux_session}:${agent.window_index} (Enter sends, Shift+Enter newline)…`;
+        els.promptInput.placeholder = `Message ${agent.tmux_session} (${agent.agent})…`;
       }
 
       function renderMain() {
@@ -640,20 +992,19 @@
         for (const agent of visibleAgents) {
           const card = document.createElement("div");
           card.className = "grid-card" + (agent.pane_id === state.selectedPane ? " selected" : "");
-          const badge = statusBadge(agent.status);
 
           const head = document.createElement("div");
           head.className = "grid-card-head";
           head.innerHTML = `
-            <div>
-              <span class="badge ${badge.cls}">${badge.text}</span>
-              <strong>${escapeHtml(agent.agent)}</strong>
-              <span class="topbar-sub">${escapeHtml(agent.tmux_session)}:${agent.window_index}</span>
+            <div class="grid-card-title">
+              <span class="status-dot ${dotClass(agent.status)}"></span>
+              <span>${escapeHtml(rowHeading(agent))}</span>
+              <span class="topbar-sub">${escapeHtml(agent.agent)}</span>
             </div>
-            <div style="display:flex;gap:4px;">
-              <button class="btn accept" type="button" data-key="accept">↵</button>
-              <button class="btn reject" type="button" data-key="reject">Esc</button>
-              <button class="btn stop" type="button" data-key="interrupt">^C</button>
+            <div class="grid-card-actions">
+              <button class="key-btn accept" type="button" data-key="accept" title="Accept">↵</button>
+              <button class="key-btn reject" type="button" data-key="reject" title="Reject">Esc</button>
+              <button class="key-btn stop" type="button" data-key="interrupt" title="Stop">^C</button>
             </div>
           `;
           head.addEventListener("click", (ev) => {
@@ -717,8 +1068,7 @@
 
         es.addEventListener("agents", (ev) => {
           try {
-            const agents = JSON.parse(ev.data);
-            applyAgents(agents);
+            applyAgents(JSON.parse(ev.data));
           } catch (_) {}
         });
 
@@ -782,7 +1132,7 @@
           fetchCaptureNow(paneId);
           return true;
         } catch (err) {
-          showError(`Network error sending prompt: ${err.message}`);
+          showError(`Network error: ${err.message}`);
           return false;
         }
       }
@@ -802,7 +1152,7 @@
             fetchCaptureNow(paneId);
           }
         } catch (err) {
-          showError(`Network error sending key: ${err.message}`);
+          showError(`Network error: ${err.message}`);
         }
       }
 
@@ -812,7 +1162,7 @@
           const res = await fetch("/api/sessions");
           const sessions = await res.json();
           if (!res.ok || !Array.isArray(sessions) || sessions.length === 0) {
-            showError("No tmux sessions found to spawn into.");
+            showError("No tmux sessions found.");
             return;
           }
           els.spawnSession.innerHTML = "";
@@ -820,14 +1170,14 @@
           for (const s of sessions) {
             const opt = document.createElement("option");
             opt.value = s.name;
-            opt.textContent = `${s.name} (${s.path})`;
+            opt.textContent = s.name;
             if (cur && cur.tmux_session === s.name) opt.selected = true;
             els.spawnSession.appendChild(opt);
           }
           if (cur) els.spawnAgent.value = cur.agent;
           els.spawnModal.classList.add("show");
         } catch (err) {
-          showError(`Failed to load tmux sessions: ${err.message}`);
+          showError(`Failed to load sessions: ${err.message}`);
         }
       }
 
@@ -850,13 +1200,17 @@
             ensureSseSubscription();
           }
         } catch (err) {
-          showError(`Network error spawning agent: ${err.message}`);
+          showError(`Network error: ${err.message}`);
         } finally {
           els.confirmSpawnBtn.disabled = false;
         }
       }
 
-      /* Event wiring */
+      function autoResizeTextarea() {
+        els.promptInput.style.height = "auto";
+        els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 140) + "px";
+      }
+
       els.sortRecentBtn.addEventListener("click", () => {
         state.sortMode = "recent";
         els.sortRecentBtn.classList.add("active");
@@ -902,6 +1256,7 @@
         els.jumpLiveBtn.classList.remove("show");
       });
 
+      els.promptInput.addEventListener("input", autoResizeTextarea);
       els.composerForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         if (!state.selectedPane) return;
@@ -912,6 +1267,7 @@
         els.sendBtn.disabled = false;
         if (ok) {
           els.promptInput.value = "";
+          autoResizeTextarea();
           els.promptInput.focus();
         }
       });
@@ -930,7 +1286,9 @@
         if (ev.target === els.spawnModal) els.spawnModal.classList.remove("show");
       });
 
-      /* Initial load */
+      // Refresh relative timestamps every 30s.
+      setInterval(() => renderSidebar(), 30000);
+
       (async function init() {
         try {
           const res = await fetch("/api/agents");
