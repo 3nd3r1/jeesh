@@ -3,10 +3,950 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>jeesh</title>
+  <title>jeesh — tmux agent console</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-hover: #1f2630;
+      --panel-active: #1b2838;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --cyan: #58a6ff;
+      --green: #3fb950;
+      --yellow: #d29922;
+      --red: #f85149;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; overflow: hidden; }
+
+    .app { display: grid; grid-template-columns: 290px 1fr; height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      display: flex; flex-direction: column;
+      background: var(--panel); border-right: 1px solid var(--border);
+      min-height: 0;
+    }
+    .sidebar-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 14px; border-bottom: 1px solid var(--border); gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: 0.02em; }
+    .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); flex-shrink: 0; }
+    .conn-dot.ok { background: var(--green); }
+    .conn-dot.err { background: var(--red); }
+
+    .sidebar-controls {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; border-bottom: 1px solid var(--border); gap: 6px;
+      font-size: 12px; color: var(--muted);
+    }
+    .segmented { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .segmented button {
+      border: none; background: transparent; color: var(--muted);
+      padding: 3px 9px; font-size: 12px; cursor: pointer;
+    }
+    .segmented button.active { background: var(--panel-active); color: var(--cyan); font-weight: 600; }
+
+    .agent-list { flex: 1; overflow-y: auto; padding: 6px; }
+    .session-header {
+      padding: 10px 8px 4px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+      display: flex; justify-content: space-between;
+    }
+    .session-header .ready-pill { color: var(--green); text-transform: none; font-weight: 600; }
+
+    .agent-row {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 6px; cursor: pointer;
+      border-left: 3px solid transparent; margin-bottom: 2px;
+      transition: background 0.1s ease;
+    }
+    .agent-row:hover { background: var(--panel-hover); }
+    .agent-row.selected { background: var(--panel-active); border-left-color: var(--cyan); }
+    .badge { font-family: var(--mono); font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+    .badge.ready { color: var(--green); }
+    .badge.work { color: var(--cyan); }
+    .badge.unknown { color: var(--muted); }
+    .agent-meta { min-width: 0; flex: 1; }
+    .agent-top { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent-kind { font-weight: 600; font-size: 13px; }
+    .agent-loc { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .agent-name { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+
+    /* Main Workspace */
+    .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 16px; border-bottom: 1px solid var(--border);
+      background: var(--panel); gap: 12px; flex-wrap: wrap;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+    .topbar-title { font-weight: 600; font-size: 14px; }
+    .topbar-sub { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .hook-msg {
+      font-size: 12px; color: var(--yellow); background: rgba(210, 153, 34, 0.12);
+      border: 1px solid rgba(210, 153, 34, 0.35); border-radius: 999px;
+      padding: 2px 10px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .btn {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--cyan); color: var(--cyan); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: #1f6feb; border-color: #388bfd; color: #fff; }
+    .btn.primary:hover:not(:disabled) { background: #388bfd; color: #fff; }
+    .btn.accept { border-color: rgba(63, 185, 80, 0.5); color: var(--green); }
+    .btn.accept:hover:not(:disabled) { background: rgba(63, 185, 80, 0.12); }
+    .btn.reject { border-color: rgba(210, 153, 34, 0.5); color: var(--yellow); }
+    .btn.reject:hover:not(:disabled) { background: rgba(210, 153, 34, 0.12); }
+    .btn.stop { border-color: rgba(248, 81, 73, 0.5); color: var(--red); }
+    .btn.stop:hover:not(:disabled) { background: rgba(248, 81, 73, 0.12); }
+
+    .banner {
+      padding: 7px 16px; font-size: 12px; display: none;
+      align-items: center; justify-content: space-between;
+    }
+    .banner.show { display: flex; }
+    .banner.warn { background: rgba(210, 153, 34, 0.15); color: var(--yellow); border-bottom: 1px solid rgba(210, 153, 34, 0.3); }
+    .banner.err { background: rgba(248, 81, 73, 0.15); color: var(--red); border-bottom: 1px solid rgba(248, 81, 73, 0.3); }
+
+    /* Terminal Views */
+    .viewport { flex: 1; min-height: 0; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+    .term-wrap { flex: 1; overflow-y: auto; padding: 14px 18px; background: var(--bg); }
+    .term {
+      font-family: var(--mono); font-size: 13px; line-height: 1.42;
+      white-space: pre-wrap; word-break: break-word; color: var(--text);
+    }
+    .jump-live {
+      position: absolute; right: 20px; bottom: 16px;
+      background: var(--panel); color: var(--cyan); border: 1px solid var(--cyan);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600;
+      cursor: pointer; display: none; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+    .jump-live.show { display: inline-flex; }
+
+    /* Multi-pane grid */
+    .grid-view {
+      flex: 1; overflow-y: auto; padding: 12px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+      gap: 12px; align-content: start;
+    }
+    .grid-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+      display: flex; flex-direction: column; height: 360px; overflow: hidden;
+    }
+    .grid-card.selected { border-color: var(--cyan); }
+    .grid-card-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 10px; border-bottom: 1px solid var(--border); gap: 8px;
+      cursor: pointer; font-size: 12px;
+    }
+    .grid-card-body { flex: 1; overflow-y: auto; padding: 10px 12px; background: var(--bg); }
+    .grid-card-body .term { font-size: 12px; }
+
+    .empty-state {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: var(--muted); text-align: center; padding: 32px; gap: 10px;
+    }
+    .empty-state h2 { color: var(--text); font-size: 16px; }
+    .empty-state code { font-family: var(--mono); background: var(--panel); padding: 2px 6px; border-radius: 4px; }
+
+    /* Prompt Composer */
+    .composer {
+      display: flex; gap: 8px; padding: 10px 14px;
+      background: var(--panel); border-top: 1px solid var(--border); align-items: flex-end;
+    }
+    .composer textarea {
+      flex: 1; resize: none; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+      font-family: var(--mono); font-size: 13px; line-height: 1.4; min-height: 38px; max-height: 140px;
+    }
+    .composer textarea:focus { outline: none; border-color: var(--cyan); }
+
+    /* Spawn Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.show { display: flex; }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      width: 380px; max-width: 92vw; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+    }
+    .modal h3 { font-size: 15px; }
+    .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+    .field select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 7px 9px; font-size: 13px;
+    }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+    @media (max-width: 820px) {
+      .app { grid-template-columns: 1fr; grid-template-rows: 210px 1fr; }
+      .sidebar { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
 </head>
 <body>
-  <h1>jeesh web</h1>
-  <p>API endpoints are live at <code>/api/agents</code>, <code>/api/sessions</code>, and <code>/api/events</code>.</p>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span id="connDot" class="conn-dot" title="Connecting…"></span>
+          <span>jeesh</span>
+        </div>
+        <button id="openSpawnBtn" class="btn primary" type="button">+ New</button>
+      </div>
+      <div class="sidebar-controls">
+        <span id="agentCount">0 agents</span>
+        <div class="segmented" role="group" aria-label="Sort order">
+          <button id="sortRecentBtn" class="active" type="button">Recent</button>
+          <button id="sortProjectBtn" type="button">Project</button>
+        </div>
+      </div>
+      <div id="agentList" class="agent-list"></div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div class="topbar-left">
+          <span id="activeTitle" class="topbar-title">No agent selected</span>
+          <span id="activeSub" class="topbar-sub"></span>
+          <span id="activeMsg" class="hook-msg" style="display:none"></span>
+        </div>
+        <div class="topbar-actions">
+          <div class="segmented" role="group" aria-label="View mode">
+            <button id="viewFocusBtn" class="active" type="button">Focus</button>
+            <button id="viewGridBtn" type="button">Grid</button>
+          </div>
+          <button id="acceptBtn" class="btn accept" type="button" title="Send Enter" disabled>Accept ↵</button>
+          <button id="rejectBtn" class="btn reject" type="button" title="Send Escape" disabled>Reject</button>
+          <button id="stopBtn" class="btn stop" type="button" title="Send Ctrl-C" disabled>Stop ^C</button>
+        </div>
+      </div>
+
+      <div id="connBanner" class="banner warn">
+        <span>Disconnected from jeesh server — reconnecting…</span>
+      </div>
+      <div id="errBanner" class="banner err">
+        <span id="errText"></span>
+        <button id="dismissErrBtn" class="btn" type="button">Dismiss</button>
+      </div>
+
+      <div class="viewport">
+        <div id="emptyState" class="empty-state">
+          <h2>No live agent panes</h2>
+          <p>Start <code>claude</code> or <code>agy</code> in tmux, or click <strong>+ New</strong> to launch one.</p>
+        </div>
+        <div id="focusWrap" class="term-wrap" style="display:none">
+          <pre id="focusTerm" class="term"></pre>
+        </div>
+        <button id="jumpLiveBtn" class="jump-live" type="button">↓ Jump to live</button>
+        <div id="gridView" class="grid-view" style="display:none"></div>
+      </div>
+
+      <form id="composerForm" class="composer">
+        <textarea id="promptInput" rows="1" placeholder="Select an agent to send a prompt (Enter sends, Shift+Enter newline)…" disabled></textarea>
+        <button id="sendBtn" class="btn primary" type="submit" disabled>Send</button>
+      </form>
+    </main>
+  </div>
+
+  <div id="spawnModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="spawnTitle">
+    <div class="modal">
+      <h3 id="spawnTitle">Spawn new agent window</h3>
+      <label class="field">
+        <span>tmux session</span>
+        <select id="spawnSession"></select>
+      </label>
+      <label class="field">
+        <span>Agent</span>
+        <select id="spawnAgent">
+          <option value="claude">claude (Claude Code)</option>
+          <option value="agy">agy (Antigravity CLI)</option>
+        </select>
+      </label>
+      <div class="modal-footer">
+        <button id="cancelSpawnBtn" class="btn" type="button">Cancel</button>
+        <button id="confirmSpawnBtn" class="btn primary" type="button">Spawn</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const state = {
+        agents: [],
+        selectedPane: null,
+        sortMode: "recent", // "recent" | "project"
+        viewMode: "focus",  // "focus" | "grid"
+        previews: new Map(),
+        eventSource: null,
+        subscribedKey: "",
+        pinnedBottom: true,
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const els = {
+        connDot: $("connDot"),
+        connBanner: $("connBanner"),
+        errBanner: $("errBanner"),
+        errText: $("errText"),
+        dismissErrBtn: $("dismissErrBtn"),
+        agentCount: $("agentCount"),
+        agentList: $("agentList"),
+        sortRecentBtn: $("sortRecentBtn"),
+        sortProjectBtn: $("sortProjectBtn"),
+        viewFocusBtn: $("viewFocusBtn"),
+        viewGridBtn: $("viewGridBtn"),
+        activeTitle: $("activeTitle"),
+        activeSub: $("activeSub"),
+        activeMsg: $("activeMsg"),
+        acceptBtn: $("acceptBtn"),
+        rejectBtn: $("rejectBtn"),
+        stopBtn: $("stopBtn"),
+        emptyState: $("emptyState"),
+        focusWrap: $("focusWrap"),
+        focusTerm: $("focusTerm"),
+        jumpLiveBtn: $("jumpLiveBtn"),
+        gridView: $("gridView"),
+        composerForm: $("composerForm"),
+        promptInput: $("promptInput"),
+        sendBtn: $("sendBtn"),
+        openSpawnBtn: $("openSpawnBtn"),
+        spawnModal: $("spawnModal"),
+        spawnSession: $("spawnSession"),
+        spawnAgent: $("spawnAgent"),
+        cancelSpawnBtn: $("cancelSpawnBtn"),
+        confirmSpawnBtn: $("confirmSpawnBtn"),
+      };
+
+      function normalizeUnixSecs(ts) {
+        if (ts == null) return null;
+        return ts >= 1e12 ? Math.floor(ts / 1000) : ts;
+      }
+
+      function lastActivity(agent) {
+        const vals = [agent.status_updated_at, agent.window_activity]
+          .map(normalizeUnixSecs)
+          .filter((v) => v != null);
+        if (vals.length > 0) return Math.max(...vals);
+        return normalizeUnixSecs(agent.started_at) ?? 0;
+      }
+
+      function statusRank(status) {
+        if (status === "waiting") return 0;
+        if (status === "working") return 1;
+        if (status === "idle") return 2;
+        return 3;
+      }
+
+      function isReady(status) {
+        return status === "waiting" || status === "idle";
+      }
+
+      function statusBadge(status) {
+        if (status === "working") return { cls: "work", text: "◐ work", label: "working" };
+        if (isReady(status)) return { cls: "ready", text: "● ready", label: "ready" };
+        return { cls: "unknown", text: "·", label: "unknown" };
+      }
+
+      function displayName(agent) {
+        const cand = (agent.session_name || agent.title || agent.window_name || "").trim();
+        if (!cand || cand.toLowerCase() === String(agent.agent || "").toLowerCase()) return "";
+        return cand;
+      }
+
+      function paneNum(paneId) {
+        const n = Number(String(paneId || "").replace(/^%/, ""));
+        return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+      }
+
+      function orderedAgents() {
+        const list = [...state.agents];
+        if (state.sortMode === "recent") {
+          list.sort((a, b) =>
+            (lastActivity(b) - lastActivity(a)) ||
+            (statusRank(a.status) - statusRank(b.status)) ||
+            a.tmux_session.localeCompare(b.tmux_session) ||
+            (a.window_index - b.window_index) ||
+            (paneNum(a.pane_id) - paneNum(b.pane_id))
+          );
+          return list;
+        }
+        // Project grouped: sessions with waiting/best status first, then alphabetical.
+        const bySession = new Map();
+        for (const a of list) {
+          if (!bySession.has(a.tmux_session)) bySession.set(a.tmux_session, []);
+          bySession.get(a.tmux_session).push(a);
+        }
+        const groups = [...bySession.entries()].map(([session, items]) => {
+          items.sort((a, b) =>
+            (statusRank(a.status) - statusRank(b.status)) ||
+            (a.window_index - b.window_index) ||
+            (paneNum(a.pane_id) - paneNum(b.pane_id))
+          );
+          return { session, best: statusRank(items[0].status), items };
+        });
+        groups.sort((a, b) => (a.best - b.best) || a.session.localeCompare(b.session));
+        return groups.flatMap((g) => g.items);
+      }
+
+      function selectedAgent() {
+        return state.agents.find((a) => a.pane_id === state.selectedPane) || null;
+      }
+
+      function showError(msg) {
+        els.errText.textContent = msg;
+        els.errBanner.classList.add("show");
+      }
+
+      function clearError() {
+        els.errBanner.classList.remove("show");
+      }
+
+      /* Pure-JS ANSI SGR -> safe HTML converter */
+      const ANSI_16 = [
+        "#21262d", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
+        "#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
+      ];
+
+      function ansi256(n) {
+        if (n < 16) return ANSI_16[n] || "#e6edf3";
+        if (n < 232) {
+          const idx = n - 16;
+          const r = Math.floor(idx / 36);
+          const g = Math.floor((idx % 36) / 6);
+          const b = idx % 6;
+          const toHex = (c) => (c === 0 ? 0 : 55 + c * 40);
+          return `rgb(${toHex(r)},${toHex(g)},${toHex(b)})`;
+        }
+        const v = 8 + (n - 232) * 10;
+        return `rgb(${v},${v},${v})`;
+      }
+
+      function escapeHtml(s) {
+        return s.replace(/[&<>"']/g, (ch) => (
+          ch === "&" ? "&amp;" :
+          ch === "<" ? "&lt;" :
+          ch === ">" ? "&gt;" :
+          ch === '"' ? "&quot;" : "&#39;"
+        ));
+      }
+
+      function ansiToHtml(raw) {
+        // Strip OSC sequences and non-SGR CSI sequences, keep SGR (\x1b[...m).
+        const cleaned = String(raw || "")
+          .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+          .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, "");
+
+        const parts = cleaned.split(/(\x1b\[[0-9;:]*m)/);
+        let fg = null, bg = null, bold = false, dim = false, italic = false, underline = false, inverse = false;
+        let out = "";
+
+        for (const part of parts) {
+          if (!part) continue;
+          if (part.startsWith("\x1b[") && part.endsWith("m")) {
+            const body = part.slice(2, -1);
+            const tokens = body === "" ? ["0"] : body.split(";");
+            for (let i = 0; i < tokens.length; i++) {
+              const tok = tokens[i];
+              if (tok.includes(":")) {
+                const sub = tok.split(":").map(Number);
+                if ((sub[0] === 38 || sub[0] === 48) && sub[1] === 5 && sub.length >= 3) {
+                  if (sub[0] === 38) fg = ansi256(sub[2]); else bg = ansi256(sub[2]);
+                } else if ((sub[0] === 38 || sub[0] === 48) && sub[1] === 2) {
+                  const off = sub.length >= 6 ? 3 : 2;
+                  const rgb = `rgb(${sub[off] || 0},${sub[off + 1] || 0},${sub[off + 2] || 0})`;
+                  if (sub[0] === 38) fg = rgb; else bg = rgb;
+                }
+                continue;
+              }
+              const code = Number(tok);
+              if (code === 0) { fg = bg = null; bold = dim = italic = underline = inverse = false; }
+              else if (code === 1) bold = true;
+              else if (code === 2) dim = true;
+              else if (code === 3) italic = true;
+              else if (code === 4) underline = true;
+              else if (code === 7) inverse = true;
+              else if (code === 22) { bold = false; dim = false; }
+              else if (code === 23) italic = false;
+              else if (code === 24) underline = false;
+              else if (code === 27) inverse = false;
+              else if (code >= 30 && code <= 37) fg = ANSI_16[code - 30];
+              else if (code === 39) fg = null;
+              else if (code >= 40 && code <= 47) bg = ANSI_16[code - 40];
+              else if (code === 49) bg = null;
+              else if (code >= 90 && code <= 97) fg = ANSI_16[code - 90 + 8];
+              else if (code >= 100 && code <= 107) bg = ANSI_16[code - 100 + 8];
+              else if (code === 38 || code === 48) {
+                const mode = Number(tokens[i + 1]);
+                if (mode === 5 && i + 2 < tokens.length) {
+                  const col = ansi256(Number(tokens[i + 2]));
+                  if (code === 38) fg = col; else bg = col;
+                  i += 2;
+                } else if (mode === 2 && i + 4 < tokens.length) {
+                  const col = `rgb(${Number(tokens[i + 2])},${Number(tokens[i + 3])},${Number(tokens[i + 4])})`;
+                  if (code === 38) fg = col; else bg = col;
+                  i += 4;
+                }
+              }
+            }
+            continue;
+          }
+
+          const styles = [];
+          const effFg = inverse ? (bg || "#0d1117") : fg;
+          const effBg = inverse ? (fg || "#e6edf3") : bg;
+          if (effFg) styles.push(`color:${effFg}`);
+          if (effBg) styles.push(`background:${effBg}`);
+          if (bold) styles.push("font-weight:700");
+          if (dim) styles.push("opacity:0.65");
+          if (italic) styles.push("font-style:italic");
+          if (underline) styles.push("text-decoration:underline");
+
+          const safe = escapeHtml(part);
+          out += styles.length ? `<span style="${styles.join(";")}">${safe}</span>` : safe;
+        }
+        return out;
+      }
+
+      function renderSidebar() {
+        const list = orderedAgents();
+        const readyCount = list.filter((a) => isReady(a.status)).length;
+        els.agentCount.textContent = `${list.length} agent${list.length === 1 ? "" : "s"}${readyCount ? ` · ${readyCount} ready` : ""}`;
+
+        els.agentList.innerHTML = "";
+        if (list.length === 0) {
+          const empty = document.createElement("div");
+          empty.style.cssText = "padding:16px 10px;color:var(--muted);font-size:12px;";
+          empty.textContent = "No live claude or agy panes.";
+          els.agentList.appendChild(empty);
+          return;
+        }
+
+        let lastSession = null;
+        const sessionTotals = new Map();
+        const sessionReady = new Map();
+        for (const a of list) {
+          sessionTotals.set(a.tmux_session, (sessionTotals.get(a.tmux_session) || 0) + 1);
+          if (isReady(a.status)) {
+            sessionReady.set(a.tmux_session, (sessionReady.get(a.tmux_session) || 0) + 1);
+          }
+        }
+
+        for (const agent of list) {
+          if (state.sortMode === "project" && agent.tmux_session !== lastSession) {
+            lastSession = agent.tmux_session;
+            const hdr = document.createElement("div");
+            hdr.className = "session-header";
+            const readyInSession = sessionReady.get(agent.tmux_session) || 0;
+            hdr.innerHTML = `<span>${escapeHtml(agent.tmux_session)} · ${sessionTotals.get(agent.tmux_session)}</span>` +
+              (readyInSession ? `<span class="ready-pill">${readyInSession} ready</span>` : "");
+            els.agentList.appendChild(hdr);
+          }
+
+          const row = document.createElement("div");
+          row.className = "agent-row" + (agent.pane_id === state.selectedPane ? " selected" : "");
+          const badge = statusBadge(agent.status);
+          const loc = state.sortMode === "recent"
+            ? `${agent.tmux_session}:${agent.window_index}`
+            : `:${agent.window_index}`;
+          const name = displayName(agent);
+
+          row.innerHTML = `
+            <span class="badge ${badge.cls}">${badge.text}</span>
+            <div class="agent-meta">
+              <div class="agent-top">
+                <span class="agent-kind">${escapeHtml(agent.agent)}</span>
+                <span class="agent-loc">${escapeHtml(loc)}</span>
+              </div>
+              ${name ? `<div class="agent-name">${escapeHtml(name)}</div>` : ""}
+            </div>
+          `;
+          row.addEventListener("click", () => selectPane(agent.pane_id));
+          els.agentList.appendChild(row);
+        }
+      }
+
+      function renderTopbar() {
+        const agent = selectedAgent();
+        const hasAgent = Boolean(agent);
+        els.acceptBtn.disabled = !hasAgent;
+        els.rejectBtn.disabled = !hasAgent;
+        els.stopBtn.disabled = !hasAgent;
+        els.promptInput.disabled = !hasAgent;
+        els.sendBtn.disabled = !hasAgent;
+
+        if (!agent) {
+          els.activeTitle.textContent = "No agent selected";
+          els.activeSub.textContent = "";
+          els.activeMsg.style.display = "none";
+          els.promptInput.placeholder = "Select an agent to send a prompt…";
+          return;
+        }
+
+        const badge = statusBadge(agent.status);
+        const name = displayName(agent);
+        els.activeTitle.textContent = `${agent.agent} · ${badge.label}`;
+        els.activeSub.textContent = `${agent.tmux_session}:${agent.window_index}${name ? ` · ${name}` : ""}`;
+        if (agent.message && agent.message.trim()) {
+          els.activeMsg.textContent = agent.message.trim();
+          els.activeMsg.style.display = "inline-block";
+        } else {
+          els.activeMsg.style.display = "none";
+        }
+        els.promptInput.placeholder = `Prompt ${agent.tmux_session}:${agent.window_index} (Enter sends, Shift+Enter newline)…`;
+      }
+
+      function renderMain() {
+        const list = orderedAgents();
+        if (list.length === 0) {
+          els.emptyState.style.display = "flex";
+          els.focusWrap.style.display = "none";
+          els.gridView.style.display = "none";
+          els.jumpLiveBtn.classList.remove("show");
+          return;
+        }
+
+        els.emptyState.style.display = "none";
+        if (state.viewMode === "focus") {
+          els.focusWrap.style.display = "block";
+          els.gridView.style.display = "none";
+          const raw = state.selectedPane ? (state.previews.get(state.selectedPane) || "") : "";
+          els.focusTerm.innerHTML = ansiToHtml(raw);
+          if (state.pinnedBottom) {
+            els.focusWrap.scrollTop = els.focusWrap.scrollHeight;
+            els.jumpLiveBtn.classList.remove("show");
+          }
+        } else {
+          els.focusWrap.style.display = "none";
+          els.jumpLiveBtn.classList.remove("show");
+          els.gridView.style.display = "grid";
+          renderGrid(list.slice(0, 6));
+        }
+      }
+
+      function renderGrid(visibleAgents) {
+        els.gridView.innerHTML = "";
+        for (const agent of visibleAgents) {
+          const card = document.createElement("div");
+          card.className = "grid-card" + (agent.pane_id === state.selectedPane ? " selected" : "");
+          const badge = statusBadge(agent.status);
+
+          const head = document.createElement("div");
+          head.className = "grid-card-head";
+          head.innerHTML = `
+            <div>
+              <span class="badge ${badge.cls}">${badge.text}</span>
+              <strong>${escapeHtml(agent.agent)}</strong>
+              <span class="topbar-sub">${escapeHtml(agent.tmux_session)}:${agent.window_index}</span>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <button class="btn accept" type="button" data-key="accept">↵</button>
+              <button class="btn reject" type="button" data-key="reject">Esc</button>
+              <button class="btn stop" type="button" data-key="interrupt">^C</button>
+            </div>
+          `;
+          head.addEventListener("click", (ev) => {
+            const btn = ev.target.closest("button[data-key]");
+            if (btn) {
+              ev.stopPropagation();
+              sendKey(agent.pane_id, btn.dataset.key);
+              return;
+            }
+            selectPane(agent.pane_id);
+          });
+
+          const body = document.createElement("div");
+          body.className = "grid-card-body";
+          const pre = document.createElement("pre");
+          pre.className = "term";
+          pre.innerHTML = ansiToHtml(state.previews.get(agent.pane_id) || "");
+          body.appendChild(pre);
+
+          card.appendChild(head);
+          card.appendChild(body);
+          els.gridView.appendChild(card);
+          body.scrollTop = body.scrollHeight;
+        }
+      }
+
+      function visiblePaneIds() {
+        if (state.viewMode === "grid") {
+          return orderedAgents().slice(0, 6).map((a) => a.pane_id);
+        }
+        return state.selectedPane ? [state.selectedPane] : [];
+      }
+
+      function ensureSseSubscription() {
+        const panes = visiblePaneIds();
+        const key = panes.join(",");
+        if (state.eventSource && state.subscribedKey === key) return;
+
+        if (state.eventSource) {
+          state.eventSource.close();
+          state.eventSource = null;
+        }
+        state.subscribedKey = key;
+
+        const qs = new URLSearchParams({ interval_ms: "400" });
+        if (panes.length > 0) qs.set("panes", key);
+        const es = new EventSource(`/api/events?${qs.toString()}`);
+        state.eventSource = es;
+
+        es.onopen = () => {
+          els.connDot.className = "conn-dot ok";
+          els.connDot.title = "Connected";
+          els.connBanner.classList.remove("show");
+        };
+
+        es.onerror = () => {
+          els.connDot.className = "conn-dot err";
+          els.connDot.title = "Disconnected — reconnecting";
+          els.connBanner.classList.add("show");
+        };
+
+        es.addEventListener("agents", (ev) => {
+          try {
+            const agents = JSON.parse(ev.data);
+            applyAgents(agents);
+          } catch (_) {}
+        });
+
+        es.addEventListener("preview", (ev) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            state.previews.set(payload.pane_id, payload.output || "");
+            renderMain();
+          } catch (_) {}
+        });
+      }
+
+      function applyAgents(agents) {
+        state.agents = Array.isArray(agents) ? agents : [];
+        const liveIds = new Set(state.agents.map((a) => a.pane_id));
+        if (!state.selectedPane || !liveIds.has(state.selectedPane)) {
+          const ordered = orderedAgents();
+          state.selectedPane = ordered.length ? ordered[0].pane_id : null;
+          state.pinnedBottom = true;
+        }
+        renderSidebar();
+        renderTopbar();
+        renderMain();
+        ensureSseSubscription();
+      }
+
+      async function fetchCaptureNow(paneId) {
+        try {
+          const res = await fetch(`/api/panes/${encodeURIComponent(paneId)}/capture`);
+          if (!res.ok) return;
+          const data = await res.json();
+          state.previews.set(paneId, data.output || "");
+          renderMain();
+        } catch (_) {}
+      }
+
+      function selectPane(paneId) {
+        if (state.selectedPane === paneId) return;
+        state.selectedPane = paneId;
+        state.pinnedBottom = true;
+        renderSidebar();
+        renderTopbar();
+        renderMain();
+        ensureSseSubscription();
+        fetchCaptureNow(paneId);
+      }
+
+      async function sendPrompt(paneId, message) {
+        clearError();
+        try {
+          const res = await fetch(`/api/panes/${encodeURIComponent(paneId)}/send`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showError(err.error || `Send failed (${res.status})`);
+            return false;
+          }
+          fetchCaptureNow(paneId);
+          return true;
+        } catch (err) {
+          showError(`Network error sending prompt: ${err.message}`);
+          return false;
+        }
+      }
+
+      async function sendKey(paneId, key) {
+        clearError();
+        try {
+          const res = await fetch(`/api/panes/${encodeURIComponent(paneId)}/send`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showError(err.error || `Key send failed (${res.status})`);
+          } else {
+            fetchCaptureNow(paneId);
+          }
+        } catch (err) {
+          showError(`Network error sending key: ${err.message}`);
+        }
+      }
+
+      async function openSpawnModal() {
+        clearError();
+        try {
+          const res = await fetch("/api/sessions");
+          const sessions = await res.json();
+          if (!res.ok || !Array.isArray(sessions) || sessions.length === 0) {
+            showError("No tmux sessions found to spawn into.");
+            return;
+          }
+          els.spawnSession.innerHTML = "";
+          const cur = selectedAgent();
+          for (const s of sessions) {
+            const opt = document.createElement("option");
+            opt.value = s.name;
+            opt.textContent = `${s.name} (${s.path})`;
+            if (cur && cur.tmux_session === s.name) opt.selected = true;
+            els.spawnSession.appendChild(opt);
+          }
+          if (cur) els.spawnAgent.value = cur.agent;
+          els.spawnModal.classList.add("show");
+        } catch (err) {
+          showError(`Failed to load tmux sessions: ${err.message}`);
+        }
+      }
+
+      async function confirmSpawn() {
+        const session = els.spawnSession.value;
+        const agent = els.spawnAgent.value;
+        els.confirmSpawnBtn.disabled = true;
+        try {
+          const res = await fetch("/api/spawn", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session, agent }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showError(data.error || `Spawn failed (${res.status})`);
+          } else {
+            els.spawnModal.classList.remove("show");
+            if (data.pane_id) state.selectedPane = data.pane_id;
+            ensureSseSubscription();
+          }
+        } catch (err) {
+          showError(`Network error spawning agent: ${err.message}`);
+        } finally {
+          els.confirmSpawnBtn.disabled = false;
+        }
+      }
+
+      /* Event wiring */
+      els.sortRecentBtn.addEventListener("click", () => {
+        state.sortMode = "recent";
+        els.sortRecentBtn.classList.add("active");
+        els.sortProjectBtn.classList.remove("active");
+        renderSidebar();
+      });
+      els.sortProjectBtn.addEventListener("click", () => {
+        state.sortMode = "project";
+        els.sortProjectBtn.classList.add("active");
+        els.sortRecentBtn.classList.remove("active");
+        renderSidebar();
+      });
+
+      els.viewFocusBtn.addEventListener("click", () => {
+        state.viewMode = "focus";
+        els.viewFocusBtn.classList.add("active");
+        els.viewGridBtn.classList.remove("active");
+        renderMain();
+        ensureSseSubscription();
+      });
+      els.viewGridBtn.addEventListener("click", () => {
+        state.viewMode = "grid";
+        els.viewGridBtn.classList.add("active");
+        els.viewFocusBtn.classList.remove("active");
+        renderMain();
+        ensureSseSubscription();
+        for (const id of visiblePaneIds()) fetchCaptureNow(id);
+      });
+
+      els.acceptBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "accept"));
+      els.rejectBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "reject"));
+      els.stopBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "interrupt"));
+      els.dismissErrBtn.addEventListener("click", clearError);
+
+      els.focusWrap.addEventListener("scroll", () => {
+        const dist = els.focusWrap.scrollHeight - els.focusWrap.scrollTop - els.focusWrap.clientHeight;
+        state.pinnedBottom = dist < 24;
+        els.jumpLiveBtn.classList.toggle("show", !state.pinnedBottom);
+      });
+      els.jumpLiveBtn.addEventListener("click", () => {
+        state.pinnedBottom = true;
+        els.focusWrap.scrollTop = els.focusWrap.scrollHeight;
+        els.jumpLiveBtn.classList.remove("show");
+      });
+
+      els.composerForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        if (!state.selectedPane) return;
+        const text = els.promptInput.value;
+        if (!text.trim()) return;
+        els.sendBtn.disabled = true;
+        const ok = await sendPrompt(state.selectedPane, text);
+        els.sendBtn.disabled = false;
+        if (ok) {
+          els.promptInput.value = "";
+          els.promptInput.focus();
+        }
+      });
+
+      els.promptInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          els.composerForm.requestSubmit();
+        }
+      });
+
+      els.openSpawnBtn.addEventListener("click", openSpawnModal);
+      els.cancelSpawnBtn.addEventListener("click", () => els.spawnModal.classList.remove("show"));
+      els.confirmSpawnBtn.addEventListener("click", confirmSpawn);
+      els.spawnModal.addEventListener("click", (ev) => {
+        if (ev.target === els.spawnModal) els.spawnModal.classList.remove("show");
+      });
+
+      /* Initial load */
+      (async function init() {
+        try {
+          const res = await fetch("/api/agents");
+          if (res.ok) {
+            applyAgents(await res.json());
+            if (state.selectedPane) fetchCaptureNow(state.selectedPane);
+          }
+        } catch (err) {
+          showError(`Initial load failed: ${err.message}`);
+        }
+        ensureSseSubscription();
+      })();
+    })();
+  </script>
 </body>
 </html>

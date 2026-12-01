@@ -93,10 +93,15 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
         .spawn_background();
     let addr = server.addr();
 
-    // 1. GET / serves embedded HTML.
+    // 1. GET / serves embedded SPA with ANSI renderer, grid mode, and spawn modal.
     let (status, html) = http_request(addr, "GET", "/", None);
     assert_eq!(status, 200);
     assert!(html.contains("<html"));
+    assert!(html.contains("EventSource"));
+    assert!(html.contains("ansiToHtml"));
+    assert!(html.contains("gridView"));
+    assert!(html.contains("spawnModal"));
+    assert!(html.contains("sortProjectBtn"));
 
     // 2. GET /api/agents returns discovered agy pane with hook state.
     let (status, body) = http_request(addr, "GET", "/api/agents", None);
