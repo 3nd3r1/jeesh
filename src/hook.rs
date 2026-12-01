@@ -37,6 +37,8 @@ struct HookPayload {
     agy_last_user_input: Option<String>,
     #[serde(rename = "terminationReason")]
     agy_termination_reason: Option<String>,
+    #[serde(rename = "fullyIdle")]
+    agy_fully_idle: Option<bool>,
     #[serde(rename = "toolCall")]
     agy_tool_call: Option<AgyToolCall>,
     error: Option<String>,
@@ -66,7 +68,7 @@ pub fn build_hook_state(
 
     let payload = parse_optional_payload(stdin_json);
     let effective_event = resolve_event_name(event, payload.as_ref());
-    let status = map_event_to_status(effective_event)?;
+    let status = resolve_status(effective_event, payload.as_ref())?;
     let agent = explicit_agent.or_else(|| payload.as_ref().and_then(infer_agent));
     let message = payload.as_ref().and_then(extract_message);
 
@@ -91,6 +93,17 @@ pub fn map_event_to_status(event: &str) -> Result<AgentStatus> {
         "stop" | "sessionstart" => Ok(AgentStatus::Idle),
         other => Err(Error::Parse(format!("unsupported hook event: {other:?}"))),
     }
+}
+
+fn resolve_status(event: &str, payload: Option<&HookPayload>) -> Result<AgentStatus> {
+    let status = map_event_to_status(event)?;
+    if status == AgentStatus::Idle
+        && event.trim().eq_ignore_ascii_case("stop")
+        && payload.and_then(|p| p.agy_fully_idle) == Some(false)
+    {
+        return Ok(AgentStatus::Working);
+    }
+    Ok(status)
 }
 
 fn parse_optional_payload(stdin_json: Option<&str>) -> Option<HookPayload> {
@@ -119,6 +132,7 @@ fn infer_agent(payload: &HookPayload) -> Option<AgentKind> {
     let looks_like_agy = payload.agy_hook_event_name.is_some()
         || payload.agy_conversation_id.is_some()
         || payload.agy_artifact_dir.is_some()
+        || payload.agy_fully_idle.is_some()
         || payload.agy_tool_call.is_some()
         || payload
             .agy_transcript_path
@@ -274,5 +288,49 @@ mod tests {
         assert_eq!(state.status, AgentStatus::Idle);
 
         assert!(build_hook_state("Stop", "%5", Some("unknown-bot"), None).is_err());
+    }
+
+    #[test]
+    fn agy_stop_with_active_background_tasks_stays_working() {
+        let active_bg = r#"{
+            "conversationId": "45f04517-1fb4-4ea8-b4f0-27dbe3829c08",
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": false,
+            "lastUserInput": "Work on m-6"
+        }"#;
+        let state = build_hook_state("Stop", "%21", Some("agy"), Some(active_bg)).unwrap();
+        assert_eq!(state.agent, Some(AgentKind::Agy));
+        assert_eq!(state.status, AgentStatus::Working);
+        assert_eq!(state.message.as_deref(), Some("Work on m-6"));
+        assert!(!crate::notify::should_notify_transition(
+            Some(AgentStatus::Working),
+            state.status
+        ));
+
+        let fully_idle = r#"{
+            "conversationId": "45f04517-1fb4-4ea8-b4f0-27dbe3829c08",
+            "hookEventName": "Stop",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
+            "lastUserInput": "Work on m-6"
+        }"#;
+        let idle_state = build_hook_state("Stop", "%21", Some("agy"), Some(fully_idle)).unwrap();
+        assert_eq!(idle_state.agent, Some(AgentKind::Agy));
+        assert_eq!(idle_state.status, AgentStatus::Idle);
+        assert!(crate::notify::should_notify_transition(
+            Some(AgentStatus::Working),
+            idle_state.status
+        ));
+
+        // Omitted fullyIdle (minimal agy payload) and Claude Code Stop both remain Idle.
+        let omitted = r#"{"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}"#;
+        let omitted_state = build_hook_state("Stop", "%21", Some("agy"), Some(omitted)).unwrap();
+        assert_eq!(omitted_state.status, AgentStatus::Idle);
+
+        let claude_stop = r#"{"session_id": "abc-123", "hook_event_name": "Stop"}"#;
+        let claude_state = build_hook_state("Stop", "%39", None, Some(claude_stop)).unwrap();
+        assert_eq!(claude_state.agent, Some(AgentKind::Claude));
+        assert_eq!(claude_state.status, AgentStatus::Idle);
     }
 }
