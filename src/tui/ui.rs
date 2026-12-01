@@ -20,6 +20,7 @@ const NORMAL_HINTS: &[(&str, &str)] = &[
     ("y", "accept"),
     ("n", "reject"),
     ("C-x", "stop"),
+    ("C-u/d", "scroll"),
     ("Tab", "full"),
     ("N", "new"),
     ("o", "jump"),
@@ -260,7 +261,7 @@ fn status_indicator(status: AgentStatus) -> (&'static str, Style) {
     }
 }
 
-fn format_preview_title(agent: &AgentInstance, full_width: bool) -> Line<'static> {
+fn format_preview_title(agent: &AgentInstance, full_width: bool, scroll_up: u16) -> Line<'static> {
     let mut spans = vec![Span::styled(
         format!(" {}", agent.agent.as_str()),
         Style::default().add_modifier(Modifier::BOLD),
@@ -290,6 +291,13 @@ fn format_preview_title(agent: &AgentInstance, full_width: bool) -> Line<'static
         spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
         spans.push(Span::styled("full", Style::default().fg(Color::Cyan)));
     }
+    if scroll_up > 0 {
+        spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            format!("↑{scroll_up} (G live)"),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
     spans.push(Span::raw(" "));
     Line::from(spans)
 }
@@ -308,8 +316,6 @@ fn render_preview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         return;
     };
 
-    block = block.title(format_preview_title(agent, state.full_width_preview()));
-
     if let Some(message) = agent
         .message
         .as_deref()
@@ -324,7 +330,17 @@ fn render_preview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 
     let inner = block.inner(area);
     let text = parse_preview_text(state.preview());
-    let scroll_y = bottom_scroll_offset(&text, inner.width, inner.height);
+    let max_scroll = bottom_scroll_offset(&text, inner.width, inner.height);
+    let scroll_up = u16::try_from(state.preview_scroll_up())
+        .unwrap_or(u16::MAX)
+        .min(max_scroll);
+    let scroll_y = max_scroll.saturating_sub(scroll_up);
+
+    block = block.title(format_preview_title(
+        agent,
+        state.full_width_preview(),
+        scroll_up,
+    ));
 
     let paragraph = Paragraph::new(text)
         .style(Style::default().fg(Color::Reset).bg(Color::Reset))
@@ -880,6 +896,21 @@ mod tests {
         assert!(
             !text.contains("line-01"),
             "old top line should be scrolled out:\n{text}"
+        );
+
+        // Scrolling up reveals older lines and shows the scroll indicator in the title.
+        state.handle_key_event(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        state.handle_key_event(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        state.handle_key_event(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        let scrolled_buf = render_to_buffer(&state, 90, 14);
+        let scrolled_text = buffer_text(&scrolled_buf);
+        assert!(
+            scrolled_text.contains("line-01"),
+            "scrolling up should reveal top history line:\n{scrolled_text}"
+        );
+        assert!(
+            scrolled_text.contains("(G live)"),
+            "expected scroll indicator in preview title:\n{scrolled_text}"
         );
     }
 

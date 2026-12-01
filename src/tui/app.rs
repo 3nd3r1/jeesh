@@ -22,6 +22,9 @@ use super::ui;
 /// Live polling cadence for agent discovery and `capture-pane -ep` previews.
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
 
+/// Number of scrollback lines captured above the visible screen for preview scrolling.
+const PREVIEW_HISTORY_LINES: usize = 500;
+
 /// Control signal returned after handling a key event in the TUI loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopControl {
@@ -88,7 +91,10 @@ impl TuiController {
             return;
         };
 
-        match self.tmux.capture_pane(&pane_id) {
+        match self
+            .tmux
+            .capture_pane_with_history(&pane_id, PREVIEW_HISTORY_LINES)
+        {
             Ok(output) => self.state.set_preview(output),
             Err(err) => self.state.set_error(err.to_string()),
         }

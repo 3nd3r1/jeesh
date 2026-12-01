@@ -194,14 +194,22 @@ impl TmuxClient {
 
     /// Build the argument vector for `tmux capture-pane -ep -t <pane_id>`.
     pub fn capture_pane_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        self.capture_pane_history_args(pane_id, 0)
+    }
+
+    /// Build the argument vector for `tmux capture-pane -ep [-S -<history_lines>] -t <pane_id>`.
+    pub fn capture_pane_history_args(
+        &self,
+        pane_id: &str,
+        history_lines: usize,
+    ) -> Result<Vec<String>> {
         validate_pane_id(pane_id)?;
         let mut args = self.socket_prefix();
-        args.extend([
-            "capture-pane".to_string(),
-            "-ep".to_string(),
-            "-t".to_string(),
-            pane_id.to_string(),
-        ]);
+        args.extend(["capture-pane".to_string(), "-ep".to_string()]);
+        if history_lines > 0 {
+            args.extend(["-S".to_string(), format!("-{history_lines}")]);
+        }
+        args.extend(["-t".to_string(), pane_id.to_string()]);
         Ok(args)
     }
 
@@ -394,7 +402,13 @@ impl TmuxClient {
 
     /// Capture the current ANSI-colored screen contents of `pane_id`.
     pub fn capture_pane(&self, pane_id: &str) -> Result<String> {
-        let args = self.capture_pane_args(pane_id)?;
+        self.capture_pane_with_history(pane_id, 0)
+    }
+
+    /// Capture ANSI-colored contents of `pane_id`, including up to `history_lines`
+    /// lines of tmux scrollback above the visible viewport.
+    pub fn capture_pane_with_history(&self, pane_id: &str, history_lines: usize) -> Result<String> {
+        let args = self.capture_pane_history_args(pane_id, history_lines)?;
         let output = self.command(&args).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -633,6 +647,19 @@ mod tests {
         assert_eq!(
             isolated.capture_pane_args("%7").unwrap(),
             vec!["-L", "jeesh-test-1", "capture-pane", "-ep", "-t", "%7"]
+        );
+        assert_eq!(
+            isolated.capture_pane_history_args("%7", 500).unwrap(),
+            vec![
+                "-L",
+                "jeesh-test-1",
+                "capture-pane",
+                "-ep",
+                "-S",
+                "-500",
+                "-t",
+                "%7"
+            ]
         );
 
         assert!(ambient.capture_pane_args("not-a-pane").is_err());

@@ -53,6 +53,9 @@ pub enum AppAction {
     Quit,
 }
 
+/// Number of visual lines moved per preview scroll step (`PgUp`/`PgDn`, `C-u`/`C-d`).
+const PREVIEW_SCROLL_STEP: usize = 10;
+
 /// Terminal-independent state model for the `jeesh` popup TUI.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -66,6 +69,7 @@ pub struct AppState {
     spawn_picker: Option<SpawnPickerState>,
     full_width_preview: bool,
     preview: String,
+    preview_scroll_up: usize,
     notice: Option<StatusNotice>,
 }
 
@@ -89,6 +93,7 @@ impl AppState {
             spawn_picker: None,
             full_width_preview: false,
             preview: String::new(),
+            preview_scroll_up: 0,
             notice: None,
         }
     }
@@ -172,6 +177,11 @@ impl AppState {
     }
 
     #[must_use]
+    pub const fn preview_scroll_up(&self) -> usize {
+        self.preview_scroll_up
+    }
+
+    #[must_use]
     pub fn notice(&self) -> Option<&StatusNotice> {
         self.notice.as_ref()
     }
@@ -226,6 +236,7 @@ impl AppState {
 
     pub fn clear_preview(&mut self) {
         self.preview.clear();
+        self.preview_scroll_up = 0;
     }
 
     pub fn set_info(&mut self, message: impl Into<String>) {
@@ -308,6 +319,26 @@ impl AppState {
             KeyCode::Char('c') if ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('x') if ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Interrupt)
+            }
+            KeyCode::PageUp => {
+                self.scroll_preview_up(PREVIEW_SCROLL_STEP);
+                AppAction::None
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.scroll_preview_up(PREVIEW_SCROLL_STEP);
+                AppAction::None
+            }
+            KeyCode::PageDown => {
+                self.scroll_preview_down(PREVIEW_SCROLL_STEP);
+                AppAction::None
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.scroll_preview_down(PREVIEW_SCROLL_STEP);
+                AppAction::None
+            }
+            KeyCode::Char('G') if !ctrl => {
+                self.preview_scroll_up = 0;
+                AppAction::None
             }
             KeyCode::Char('q') | KeyCode::Esc if !ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
@@ -479,6 +510,18 @@ impl AppState {
             self.set_info("No agent selected");
             AppAction::None
         }
+    }
+
+    fn scroll_preview_up(&mut self, lines: usize) {
+        if self.selected.is_none() || self.preview.is_empty() {
+            return;
+        }
+        let max_lines = self.preview.lines().count();
+        self.preview_scroll_up = self.preview_scroll_up.saturating_add(lines).min(max_lines);
+    }
+
+    fn scroll_preview_down(&mut self, lines: usize) {
+        self.preview_scroll_up = self.preview_scroll_up.saturating_sub(lines);
     }
 
     fn move_selection(&mut self, delta: isize) -> AppAction {
@@ -1085,5 +1128,43 @@ mod tests {
         assert_eq!(state.handle_key_event(key(KeyCode::Esc)), AppAction::None);
         assert_eq!(state.mode(), InputMode::Normal);
         assert!(state.spawn_picker().is_none());
+    }
+
+    #[test]
+    fn preview_scroll_keys_adjust_offset_snap_to_live_and_reset_on_pane_switch() {
+        let mut state = AppState::from_agents(vec![
+            make_agent("%1", "a", 0, AgentKind::Claude, AgentStatus::Working),
+            make_agent("%2", "b", 0, AgentKind::Agy, AgentStatus::Idle),
+        ]);
+        let preview = (1..=40)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.set_preview(preview);
+
+        assert_eq!(state.preview_scroll_up(), 0);
+        assert_eq!(state.handle_key_event(ctrl_key('u')), AppAction::None);
+        assert_eq!(state.preview_scroll_up(), 10);
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::PageUp)),
+            AppAction::None
+        );
+        assert_eq!(state.preview_scroll_up(), 20);
+        assert_eq!(state.handle_key_event(ctrl_key('d')), AppAction::None);
+        assert_eq!(state.preview_scroll_up(), 10);
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('G'))),
+            AppAction::None
+        );
+        assert_eq!(state.preview_scroll_up(), 0);
+
+        // Switching panes resets scroll offset to live bottom.
+        state.handle_key_event(key(KeyCode::PageUp));
+        assert_eq!(state.preview_scroll_up(), 10);
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('j'))),
+            AppAction::SelectionChanged("%2".to_string())
+        );
+        assert_eq!(state.preview_scroll_up(), 0);
     }
 }

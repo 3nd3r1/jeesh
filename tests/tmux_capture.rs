@@ -87,3 +87,32 @@ fn capture_errors_cleanly_for_missing_or_invalid_pane() {
         String::from_utf8_lossy(&invalid.stderr)
     );
 }
+
+#[test]
+fn captures_scrollback_history_above_visible_screen() {
+    let tmux = TestTmux::start();
+    let pane = tmux.new_session(
+        "scrollback",
+        "sh -c 'i=1; while [ $i -le 80 ]; do printf \"scroll-line-%02d\\n\" $i; i=$((i+1)); done; read dummy'",
+    );
+
+    let client = TmuxClient::for_socket(tmux.socket(), Some(tmux.tmpdir().to_path_buf()));
+
+    let mut captured = String::new();
+    for _ in 0..40 {
+        captured = client.capture_pane_with_history(&pane, 200).unwrap();
+        if captured.contains("scroll-line-80") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    assert!(
+        captured.contains("scroll-line-01"),
+        "expected earliest scrollback line in history capture"
+    );
+    assert!(
+        captured.contains("scroll-line-80"),
+        "expected latest line in history capture"
+    );
+}
