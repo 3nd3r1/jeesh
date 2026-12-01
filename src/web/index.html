@@ -410,7 +410,7 @@
 
     /* Inset Composer (T3 Code / Linear style) */
     .composer-shell {
-      padding: 10px 20px 14px;
+      padding: 8px 20px 12px;
       flex-shrink: 0;
     }
 
@@ -419,10 +419,10 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 10px 12px 8px;
+      padding: 8px 12px 7px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       transition: border-color 120ms ease;
     }
     .composer:focus-within { border-color: var(--border-strong); }
@@ -436,9 +436,11 @@
       outline: none;
       font-family: var(--sans);
       font-size: 13px;
-      line-height: 1.45;
+      line-height: 1.4;
+      height: 22px;
       min-height: 22px;
-      max-height: 140px;
+      max-height: 120px;
+      overflow-y: auto;
     }
     .composer textarea::placeholder { color: var(--dim); }
 
@@ -795,8 +797,23 @@
         ));
       }
 
+      function trimTrailingBlankLines(raw) {
+        const lines = String(raw || "").split("\n");
+        while (lines.length > 0) {
+          const stripped = lines[lines.length - 1]
+            .replace(/\x1b\[[0-9;:?]*[A-Za-z]/g, "")
+            .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+          if (stripped.trim() === "") {
+            lines.pop();
+          } else {
+            break;
+          }
+        }
+        return lines.join("\n");
+      }
+
       function ansiToHtml(raw) {
-        const cleaned = String(raw || "")
+        const cleaned = trimTrailingBlankLines(raw)
           .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
           .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, "");
 
@@ -1049,7 +1066,7 @@
         }
         state.subscribedKey = key;
 
-        const qs = new URLSearchParams({ interval_ms: "400" });
+        const qs = new URLSearchParams({ interval_ms: "150" });
         if (panes.length > 0) qs.set("panes", key);
         const es = new EventSource(`/api/events?${qs.toString()}`);
         state.eventSource = es;
@@ -1075,13 +1092,19 @@
         es.addEventListener("preview", (ev) => {
           try {
             const payload = JSON.parse(ev.data);
-            state.previews.set(payload.pane_id, payload.output || "");
+            const next = payload.output || "";
+            if (state.previews.get(payload.pane_id) === next) return;
+            state.previews.set(payload.pane_id, next);
             renderMain();
           } catch (_) {}
         });
       }
 
       function applyAgents(agents) {
+        const prevSelected = state.selectedPane;
+        const prevEmpty = state.agents.length === 0;
+        const prevGridKey = state.viewMode === "grid" ? visiblePaneIds().join(",") : "";
+
         state.agents = Array.isArray(agents) ? agents : [];
         const liveIds = new Set(state.agents.map((a) => a.pane_id));
         if (!state.selectedPane || !liveIds.has(state.selectedPane)) {
@@ -1091,7 +1114,16 @@
         }
         renderSidebar();
         renderTopbar();
-        renderMain();
+
+        const nextEmpty = state.agents.length === 0;
+        const nextGridKey = state.viewMode === "grid" ? visiblePaneIds().join(",") : "";
+        if (
+          prevSelected !== state.selectedPane ||
+          prevEmpty !== nextEmpty ||
+          prevGridKey !== nextGridKey
+        ) {
+          renderMain();
+        }
         ensureSseSubscription();
       }
 

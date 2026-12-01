@@ -32,9 +32,10 @@ pub const DEFAULT_PORT: u16 = 7777;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-const DEFAULT_SSE_INTERVAL_MS: u64 = 500;
-const MIN_SSE_INTERVAL_MS: u64 = 200;
+const DEFAULT_SSE_INTERVAL_MS: u64 = 150;
+const MIN_SSE_INTERVAL_MS: u64 = 100;
 const MAX_SSE_INTERVAL_MS: u64 = 5000;
+const SSE_AGENTS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 const INDEX_HTML: &str = include_str!("index.html");
@@ -585,22 +586,46 @@ fn handle_sse_stream(
         }
     }
 
-    let mut last_agents_json: Option<String> = None;
+    let mut last_agents_sig: Option<String> = None;
+    let mut last_agents_poll: Option<Instant> = None;
     let mut last_previews: HashMap<String, String> = HashMap::new();
     let mut last_write = Instant::now();
 
     while !shutdown.load(Ordering::SeqCst) {
         let mut wrote_any = false;
 
-        if let Ok(agents) = discover_agents(&ctx.tmux, &ctx.state_store, &ctx.claude_sessions_dir)
-            && let Ok(encoded) = serde_json::to_string(&agents)
-            && last_agents_json.as_deref() != Some(encoded.as_str())
-        {
-            if write_sse_event(&mut stream, "agents", &encoded).is_err() {
-                return;
+        let should_poll_agents =
+            last_agents_poll.is_none_or(|t| t.elapsed() >= SSE_AGENTS_POLL_INTERVAL);
+        if should_poll_agents {
+            last_agents_poll = Some(Instant::now());
+            if let Ok(agents) =
+                discover_agents(&ctx.tmux, &ctx.state_store, &ctx.claude_sessions_dir)
+            {
+                // Ignore `window_activity` jitter on panes that already have a stable
+                // hook or session timestamp so idle TUI redraws don't spam SSE updates.
+                let sig = serde_json::to_string(
+                    &agents
+                        .iter()
+                        .map(|a| {
+                            let mut copy = a.clone();
+                            if copy.status_updated_at.is_some() || copy.started_at.is_some() {
+                                copy.window_activity = None;
+                            }
+                            copy
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .ok();
+                if let (Some(sig), Ok(encoded)) = (sig, serde_json::to_string(&agents))
+                    && last_agents_sig.as_deref() != Some(sig.as_str())
+                {
+                    if write_sse_event(&mut stream, "agents", &encoded).is_err() {
+                        return;
+                    }
+                    last_agents_sig = Some(sig);
+                    wrote_any = true;
+                }
             }
-            last_agents_json = Some(encoded);
-            wrote_any = true;
         }
 
         for pane_id in &tracked_panes {
