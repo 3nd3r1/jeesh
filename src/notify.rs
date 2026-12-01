@@ -134,22 +134,60 @@ fn gvariant_string(value: &str) -> String {
     out
 }
 
-/// Best-effort dispatch via `notify-send`, falling back to `gdbus` when
-/// `notify-send` is not available on `PATH`.
+/// Build the argument vector passed to `osascript` on macOS when neither
+/// `notify-send` nor `gdbus` is available.
+#[must_use]
+pub fn osascript_notify_args(notification: &Notification) -> Vec<String> {
+    let script = format!(
+        "display notification {} with title {}",
+        applescript_string(&notification.body),
+        applescript_string(&notification.summary),
+    );
+    vec!["-e".to_string(), script]
+}
+
+fn applescript_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Best-effort dispatch via `notify-send`, falling back to `gdbus` (Linux)
+/// and `osascript` (macOS) when earlier tools are not on `PATH`.
 ///
 /// Missing tools or notification daemon errors are ignored so agent hooks
 /// never fail or block.
 pub fn dispatch_notify_send(notification: &Notification) {
-    let result = Command::new("notify-send")
+    let notify_res = Command::new("notify-send")
         .args(notify_send_args(notification))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
 
-    if matches!(result, Err(err) if err.kind() == std::io::ErrorKind::NotFound) {
-        let _ = Command::new("gdbus")
-            .args(gdbus_notify_args(notification))
+    if !matches!(notify_res, Err(ref err) if err.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+
+    let gdbus_res = Command::new("gdbus")
+        .args(gdbus_notify_args(notification))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    if matches!(gdbus_res, Err(ref err) if err.kind() == std::io::ErrorKind::NotFound) {
+        let _ = Command::new("osascript")
+            .args(osascript_notify_args(notification))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -288,5 +326,12 @@ mod tests {
 
         let escaped = gvariant_string("say \"hi\" \\ [now]\n");
         assert_eq!(escaped, "\"say \\\"hi\\\" \\\\ [now]\\n\"");
+
+        let osa = osascript_notify_args(&notif);
+        assert_eq!(osa[0], "-e");
+        assert_eq!(
+            osa[1],
+            "display notification \"keyboard:4 — Approve bash?\" with title \"jeesh: claude waiting\""
+        );
     }
 }
