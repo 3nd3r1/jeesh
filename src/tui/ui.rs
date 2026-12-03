@@ -206,12 +206,13 @@ fn format_session_header(session: &str, total: usize, ready: usize) -> Line<'sta
 }
 
 fn format_agent_row(agent: &AgentInstance, selected: bool, sort_mode: SortMode) -> Line<'static> {
-    let (badge, badge_style) = status_indicator(agent.status);
-    let location = match sort_mode {
-        SortMode::Recent => format!("{}:{}", agent.tmux_session, agent.window_index),
-        SortMode::Project => format!(":{}", agent.window_index),
+    let (badge, badge_style) = status_glyph(agent.status);
+    let title = agent.display_name().trim();
+    let project = if agent.project.trim().is_empty() {
+        agent.tmux_session.as_str()
+    } else {
+        agent.project.trim()
     };
-    let extra_name = distinct_display_name(agent);
 
     let marker = if selected {
         Span::styled(
@@ -224,7 +225,7 @@ fn format_agent_row(agent: &AgentInstance, selected: bool, sort_mode: SortMode) 
         Span::raw("  ")
     };
 
-    let text_style = if selected {
+    let title_style = if selected {
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD)
@@ -232,31 +233,42 @@ fn format_agent_row(agent: &AgentInstance, selected: bool, sort_mode: SortMode) 
         Style::default()
     };
     let meta_style = if selected {
-        Style::default().add_modifier(Modifier::BOLD)
-    } else {
         Style::default().fg(Color::Gray)
+    } else {
+        Style::default().fg(Color::DarkGray)
     };
 
     let mut spans = vec![
         marker,
         Span::styled(badge, badge_style),
         Span::raw(" "),
-        Span::styled(agent.agent.as_str().to_string(), text_style),
-        Span::raw(" "),
-        Span::styled(location, meta_style),
+        Span::styled(title.to_string(), title_style),
     ];
-    if let Some(name) = extra_name {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            name.to_string(),
-            if selected {
-                Style::default().add_modifier(Modifier::BOLD)
+
+    let meta = match sort_mode {
+        SortMode::Recent => {
+            if !project.is_empty() && !project.eq_ignore_ascii_case(title) {
+                Some(project)
             } else {
-                Style::default()
-            },
-        ));
+                Some(agent.agent.as_str())
+            }
+        }
+        SortMode::Project => Some(agent.agent.as_str()),
+    };
+    if let Some(meta) = meta {
+        spans.push(Span::styled(" · ", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(meta.to_string(), meta_style));
     }
+
     Line::from(spans)
+}
+
+fn status_glyph(status: AgentStatus) -> (&'static str, Style) {
+    match status {
+        AgentStatus::Working => ("◐", Style::default().fg(Color::Cyan)),
+        AgentStatus::Waiting | AgentStatus::Idle => ("●", Style::default().fg(Color::Green)),
+        AgentStatus::Unknown => ("·", Style::default().fg(Color::DarkGray)),
+    }
 }
 
 fn status_indicator(status: AgentStatus) -> (&'static str, Style) {
@@ -761,21 +773,23 @@ mod tests {
     fn renders_clean_deduplicated_list_styled_footer_and_ansi_colors() {
         let mut agent1 = make_agent(
             "%37",
-            "keyboard",
+            "work",
             4,
             AgentKind::Claude,
             AgentStatus::Waiting,
-            "keyboard-6c",
+            "Fix sidebar",
         );
+        agent1.project = "keyboard".to_string();
         agent1.message = Some("Approve bash?".to_string());
-        let agent2 = make_agent(
+        let mut agent2 = make_agent(
             "%7",
-            "jeesh",
-            4,
+            "work",
+            2,
             AgentKind::Agy,
             AgentStatus::Unknown,
-            "agy",
+            "jeesh",
         );
+        agent2.project = "jeesh".to_string();
 
         let mut state = AppState::from_agents(vec![agent2, agent1]);
         state.set_preview("\x1b[32mGREEN_OK\x1b[0m plain text\n".to_string());
@@ -783,28 +797,35 @@ mod tests {
         let buf = render_to_buffer(&state, 110, 24);
         let text = buffer_text(&buf);
 
+        // Recent mode: sidebar leads with display_title and dim project/agent metadata (no session:window).
         assert!(text.contains("Agents · 2 · 1 ready · recent"));
-        assert!(text.contains("▎ ● ready claude keyboard:4"));
-        assert!(text.contains("· agy jeesh:4"));
-        assert!(text.contains("claude · ready · keyboard:4 · keyboard-6c"));
+        assert!(text.contains("▎ ● Fix sidebar · keyboard"));
+        assert!(text.contains("· jeesh · agy"));
+        assert!(!text.contains("▎ ● Fix sidebar work:4"));
+        // Preview title bar and prompt bar retain session:window for tmux jump context.
+        assert!(text.contains("claude · ready · work:4 · Fix sidebar"));
         assert!(text.contains("Approve bash?"));
         assert!(text.contains("GREEN_OK plain text"));
-        assert!(text.contains("Press i to prompt keyboard:4 (keyboard-6c)..."));
+        assert!(text.contains("Press i to prompt work:4 (Fix sidebar)..."));
 
-        // Project-grouped mode renders session headers and compact `:window` rows.
+        // Project-grouped mode groups by cwd-derived project name (not tmux_session "work")
+        // and omits session:window in sidebar rows.
         state.set_sort_mode(SortMode::Project);
         let project_text = buffer_text(&render_to_buffer(&state, 110, 24));
         assert!(project_text.contains("Agents · 2 · 1 ready · project"));
         assert!(project_text.contains("keyboard · 1 · 1 ready"));
         assert!(project_text.contains("jeesh · 1"));
-        assert!(project_text.contains("▎ ● ready claude :4 keyboard-6c"));
-        assert!(project_text.contains("· agy :4"));
+        assert!(project_text.contains("▎ ● Fix sidebar · claude"));
+        assert!(project_text.contains("· jeesh · agy"));
 
         // No raw pane IDs, noisy `unknown` text, or square-bracket UI clutter.
         assert!(!text.contains("%37"), "raw pane id leaked:\n{text}");
         assert!(!text.contains("%7"), "raw pane id leaked:\n{text}");
         assert!(!text.contains("unknown"), "noisy unknown leaked:\n{text}");
-        assert!(!text.contains("agy :4 agy"), "duplicate agy label:\n{text}");
+        assert!(
+            !text.contains("jeesh · jeesh"),
+            "duplicate project label:\n{text}"
+        );
         assert!(!text.contains('['), "stray bracket in UI:\n{text}");
 
         // Selected row uses crisp cyan left-bar marker without DarkGray bg clash.

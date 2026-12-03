@@ -721,12 +721,14 @@
         return "";
       }
 
-      function displayName(agent) {
-        const raw = (agent.session_name || agent.title || "").trim().replace(/^[✳●◐○]\s*/, "");
-        if (!raw || raw.toLowerCase() === String(agent.agent || "").toLowerCase() || raw === "agy -c") {
-          return "";
-        }
-        return raw;
+      function projectName(agent) {
+        const p = String(agent.project || "").trim();
+        return p || agent.tmux_session;
+      }
+
+      function displayTitle(agent) {
+        const title = String(agent.display_title || "").trim();
+        return title || projectName(agent);
       }
 
       function paneNum(paneId) {
@@ -748,20 +750,23 @@
           );
           return list;
         }
-        const bySession = new Map();
+        const byProject = new Map();
         for (const a of list) {
-          if (!bySession.has(a.tmux_session)) bySession.set(a.tmux_session, []);
-          bySession.get(a.tmux_session).push(a);
+          const proj = projectName(a);
+          if (!byProject.has(proj)) byProject.set(proj, []);
+          byProject.get(proj).push(a);
         }
-        const groups = [...bySession.entries()].map(([session, items]) => {
+        const groups = [...byProject.entries()].map(([project, items]) => {
           items.sort((a, b) =>
             (statusRank(a.status) - statusRank(b.status)) ||
+            a.tmux_session.localeCompare(b.tmux_session) ||
             (a.window_index - b.window_index) ||
-            (paneNum(a.pane_id) - paneNum(b.pane_id))
+            (paneNum(a.pane_id) - paneNum(b.pane_id)) ||
+            a.pane_id.localeCompare(b.pane_id)
           );
-          return { session, best: statusRank(items[0].status), items };
+          return { project, best: statusRank(items[0].status), items };
         });
-        groups.sort((a, b) => (a.best - b.best) || a.session.localeCompare(b.session));
+        groups.sort((a, b) => (a.best - b.best) || a.project.localeCompare(b.project));
         return groups.flatMap((g) => g.items);
       }
 
@@ -899,17 +904,15 @@
       }
 
       function rowHeading(agent) {
-        const name = displayName(agent);
-        if (state.sortMode === "project") {
-          return name || `${agent.agent} :${agent.window_index}`;
-        }
-        return name ? `${agent.tmux_session} · ${name}` : agent.tmux_session;
+        return displayTitle(agent);
       }
 
       function rowSubtext(agent) {
-        const msg = (agent.message || "").trim();
-        if (msg) return msg;
-        return `${agent.agent} · :${agent.window_index}`;
+        if (agent.status === "waiting") {
+          const msg = (agent.message || "").trim();
+          if (msg) return msg;
+        }
+        return `${projectName(agent)} · ${agent.agent}`;
       }
 
       function renderSidebar() {
@@ -925,13 +928,14 @@
           return;
         }
 
-        let lastSession = null;
+        let lastProject = null;
         for (const agent of list) {
-          if (state.sortMode === "project" && agent.tmux_session !== lastSession) {
-            lastSession = agent.tmux_session;
+          const proj = projectName(agent);
+          if (state.sortMode === "project" && proj !== lastProject) {
+            lastProject = proj;
             const hdr = document.createElement("div");
             hdr.className = "session-header";
-            hdr.textContent = agent.tmux_session;
+            hdr.textContent = proj;
             els.agentList.appendChild(hdr);
           }
 
@@ -974,10 +978,10 @@
           return;
         }
 
-        const name = displayName(agent);
-        els.activeTitle.textContent = name ? `${agent.tmux_session} · ${name}` : agent.tmux_session;
+        const title = displayTitle(agent);
+        els.activeTitle.textContent = title;
         els.activeSep.style.display = "inline";
-        els.activeSub.textContent = `${agent.agent} :${agent.window_index}`;
+        els.activeSub.textContent = `${agent.tmux_session}:${agent.window_index} · ${agent.agent}`;
 
         if (agent.status === "waiting" && agent.message && agent.message.trim()) {
           els.activeMsg.textContent = `· ${agent.message.trim()}`;
@@ -985,7 +989,7 @@
         } else {
           els.activeMsg.style.display = "none";
         }
-        els.promptInput.placeholder = `Message ${agent.tmux_session} (${agent.agent})…`;
+        els.promptInput.placeholder = `Message ${title} (${agent.agent})…`;
       }
 
       function renderMain() {

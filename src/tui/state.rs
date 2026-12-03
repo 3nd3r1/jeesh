@@ -775,24 +775,34 @@ pub fn order_agents_recent(mut agents: Vec<AgentInstance>) -> (Vec<AgentInstance
     (agents, rows)
 }
 
-/// Group agents by tmux session, sorting sessions with `waiting` agents first
-/// (then best agent status, then session name), and ordering agents inside each
-/// session by `waiting -> working -> idle -> unknown`, window index, and pane ID.
+fn project_group_name(agent: &AgentInstance) -> &str {
+    let project = agent.project.trim();
+    if !project.is_empty() {
+        project
+    } else {
+        &agent.tmux_session
+    }
+}
+
+/// Group agents by `cwd`-derived project name, sorting groups with `waiting` agents first
+/// (then best agent status, then project name), and ordering agents inside each
+/// project by `waiting -> working -> idle -> unknown`, tmux session, window index, and pane ID.
 #[must_use]
 pub fn group_and_order_agents(agents: Vec<AgentInstance>) -> (Vec<AgentInstance>, Vec<ListRow>) {
-    let mut by_session: BTreeMap<String, Vec<AgentInstance>> = BTreeMap::new();
+    let mut by_project: BTreeMap<String, Vec<AgentInstance>> = BTreeMap::new();
     for agent in agents {
-        by_session
-            .entry(agent.tmux_session.clone())
+        by_project
+            .entry(project_group_name(&agent).to_string())
             .or_default()
             .push(agent);
     }
 
-    let mut groups: Vec<(String, Vec<AgentInstance>)> = by_session.into_iter().collect();
+    let mut groups: Vec<(String, Vec<AgentInstance>)> = by_project.into_iter().collect();
     for (_, group) in &mut groups {
         group.sort_by(|a, b| {
             a.status
                 .cmp(&b.status)
+                .then_with(|| a.tmux_session.cmp(&b.tmux_session))
                 .then_with(|| a.window_index.cmp(&b.window_index))
                 .then_with(|| pane_numeric_id(&a.pane_id).cmp(&pane_numeric_id(&b.pane_id)))
                 .then_with(|| a.pane_id.cmp(&b.pane_id))
@@ -1043,6 +1053,39 @@ mod tests {
         assert_eq!(state.selected_index(), Some(0));
         assert_eq!(state.selected_row_index(), Some(1));
         assert_eq!(state.ready_count(), 2);
+    }
+
+    #[test]
+    fn project_sort_groups_by_cwd_project_instead_of_tmux_session() {
+        let mut a1 = make_agent("%1", "main", 1, AgentKind::Claude, AgentStatus::Idle);
+        a1.project = "dotfiles".to_string();
+        let mut a2 = make_agent("%2", "main", 2, AgentKind::Agy, AgentStatus::Working);
+        a2.project = "jeesh".to_string();
+        let mut a3 = make_agent("%3", "other", 0, AgentKind::Claude, AgentStatus::Idle);
+        a3.project = "jeesh".to_string();
+
+        let mut state = AppState::new();
+        state.set_sort_mode(SortMode::Project);
+        state.apply_agents(vec![a1, a2, a3]);
+
+        assert_eq!(
+            state.rows(),
+            &[
+                ListRow::SessionHeader {
+                    session: "jeesh".to_string(),
+                    total: 2,
+                    ready: 1,
+                },
+                ListRow::Agent(0),
+                ListRow::Agent(1),
+                ListRow::SessionHeader {
+                    session: "dotfiles".to_string(),
+                    total: 1,
+                    ready: 1,
+                },
+                ListRow::Agent(2),
+            ]
+        );
     }
 
     #[test]
