@@ -71,6 +71,8 @@ pub fn build_hook_state(
     let status = resolve_status(effective_event, payload.as_ref())?;
     let agent = explicit_agent.or_else(|| payload.as_ref().and_then(infer_agent));
     let message = payload.as_ref().and_then(extract_message);
+    let conversation_id = payload.as_ref().and_then(extract_conversation_id);
+    let first_prompt = payload.as_ref().and_then(extract_prompt);
 
     Ok(HookState {
         pane: pane.to_string(),
@@ -78,7 +80,39 @@ pub fn build_hook_state(
         status,
         updated_at: now_unix_secs(),
         message,
+        conversation_id,
+        first_prompt,
     })
+}
+
+/// Merge newly parsed hook state with the pane's previous persisted state.
+///
+/// Preserves `conversation_id` when omitted by follow-up events, keeps `first_prompt`
+/// stable for the lifetime of a conversation (ignoring tool and follow-up prompts),
+/// and resets `first_prompt` if a new `conversation_id` starts in the same pane.
+#[must_use]
+pub fn merge_with_previous(mut next: HookState, prev: Option<&HookState>) -> HookState {
+    let Some(prev) = prev else {
+        return next;
+    };
+
+    let conversation_changed = match (
+        prev.conversation_id.as_deref(),
+        next.conversation_id.as_deref(),
+    ) {
+        (Some(prev_id), Some(next_id)) => prev_id != next_id,
+        _ => false,
+    };
+
+    if next.conversation_id.is_none() {
+        next.conversation_id = prev.conversation_id.clone();
+    }
+
+    if !conversation_changed && prev.first_prompt.is_some() {
+        next.first_prompt = prev.first_prompt.clone();
+    }
+
+    next
 }
 
 /// Map a Claude Code or `agy` lifecycle hook event name into [`AgentStatus`].
@@ -154,6 +188,18 @@ fn infer_agent(payload: &HookPayload) -> Option<AgentKind> {
     }
 
     None
+}
+
+fn extract_conversation_id(payload: &HookPayload) -> Option<String> {
+    non_empty(payload.agy_conversation_id.as_deref())
+        .or_else(|| non_empty(payload.session_id.as_deref()))
+        .map(ToOwned::to_owned)
+}
+
+fn extract_prompt(payload: &HookPayload) -> Option<String> {
+    non_empty(payload.prompt.as_deref())
+        .or_else(|| non_empty(payload.agy_last_user_input.as_deref()))
+        .map(truncate_single_line)
 }
 
 fn extract_message(payload: &HookPayload) -> Option<String> {
@@ -332,5 +378,81 @@ mod tests {
         let claude_state = build_hook_state("Stop", "%39", None, Some(claude_stop)).unwrap();
         assert_eq!(claude_state.agent, Some(AgentKind::Claude));
         assert_eq!(claude_state.status, AgentStatus::Idle);
+    }
+
+    #[test]
+    fn persists_conversation_id_and_keeps_first_prompt_stable_within_conversation() {
+        let first = build_hook_state(
+            "PreInvocation",
+            "%7",
+            Some("agy"),
+            Some(
+                r#"{
+                    "conversationId": "conv-1",
+                    "hookEventName": "PreInvocation",
+                    "lastUserInput": "Refactor discovery titles\nwith more detail"
+                }"#,
+            ),
+        )
+        .unwrap();
+        let first = merge_with_previous(first, None);
+        assert_eq!(first.conversation_id.as_deref(), Some("conv-1"));
+        assert_eq!(
+            first.first_prompt.as_deref(),
+            Some("Refactor discovery titles")
+        );
+
+        // Tool event without conversationId or prompt preserves both fields.
+        let tool = build_hook_state(
+            "PreToolUse",
+            "%7",
+            Some("agy"),
+            Some(r#"{"hookEventName": "PreToolUse", "toolCall": {"name": "Bash"}}"#),
+        )
+        .unwrap();
+        let tool = merge_with_previous(tool, Some(&first));
+        assert_eq!(tool.conversation_id.as_deref(), Some("conv-1"));
+        assert_eq!(
+            tool.first_prompt.as_deref(),
+            Some("Refactor discovery titles")
+        );
+
+        // Follow-up prompt in the same conversation does not overwrite first_prompt.
+        let followup = build_hook_state(
+            "PreInvocation",
+            "%7",
+            Some("agy"),
+            Some(
+                r#"{
+                    "conversationId": "conv-1",
+                    "hookEventName": "PreInvocation",
+                    "lastUserInput": "Second follow-up question"
+                }"#,
+            ),
+        )
+        .unwrap();
+        let followup = merge_with_previous(followup, Some(&tool));
+        assert_eq!(
+            followup.first_prompt.as_deref(),
+            Some("Refactor discovery titles")
+        );
+
+        // A new conversationId in the same pane resets first_prompt.
+        let new_conv = build_hook_state(
+            "PreInvocation",
+            "%7",
+            Some("agy"),
+            Some(
+                r#"{
+                    "conversationId": "conv-2",
+                    "hookEventName": "PreInvocation",
+                    "lastUserInput": "Fresh task prompt"
+                }"#,
+            ),
+        )
+        .unwrap();
+        let new_conv = merge_with_previous(new_conv, Some(&followup));
+        assert_eq!(new_conv.conversation_id.as_deref(), Some("conv-2"));
+        assert_eq!(new_conv.first_prompt.as_deref(), Some("Fresh task prompt"));
     }
 }

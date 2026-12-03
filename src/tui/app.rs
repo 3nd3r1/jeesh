@@ -452,6 +452,8 @@ mod tests {
                 status: AgentStatus::Waiting,
                 updated_at: 101,
                 message: Some("Approve command?".to_string()),
+                conversation_id: None,
+                first_prompt: None,
             })
             .unwrap();
         store
@@ -461,6 +463,8 @@ mod tests {
                 status: AgentStatus::Idle,
                 updated_at: 100,
                 message: None,
+                conversation_id: None,
+                first_prompt: None,
             })
             .unwrap();
 

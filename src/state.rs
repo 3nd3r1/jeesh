@@ -56,6 +56,10 @@ pub struct HookState {
     pub updated_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
 }
 
 /// Return current Unix epoch time in seconds.
@@ -272,6 +276,8 @@ mod tests {
             status: AgentStatus::Waiting,
             updated_at: 1_796_028_700,
             message: Some("Approve bash command?".to_string()),
+            conversation_id: Some("conv-10".to_string()),
+            first_prompt: Some("Fix the failing test".to_string()),
         };
 
         let path = store.write(&state).unwrap();
@@ -309,6 +315,8 @@ mod tests {
                     status: AgentStatus::Working,
                     updated_at: 100,
                     message: None,
+                    conversation_id: None,
+                    first_prompt: None,
                 })
                 .unwrap();
         }
@@ -335,5 +343,19 @@ mod tests {
         let store = temp_store("missing");
         assert!(store.read_all().unwrap().is_empty());
         assert!(store.prune_stale(&HashSet::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deserializes_legacy_hook_state_without_conversation_or_prompt() {
+        let legacy = r#"{
+            "pane": "%10",
+            "agent": "agy",
+            "status": "idle",
+            "updated_at": 1700000000
+        }"#;
+        let state: HookState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(state.pane, "%10");
+        assert_eq!(state.conversation_id, None);
+        assert_eq!(state.first_prompt, None);
     }
 }

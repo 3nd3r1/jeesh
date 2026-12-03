@@ -4,6 +4,7 @@
 //! independent from the CLI and TUI frontends.
 
 pub mod agent;
+pub mod agy;
 pub mod claude;
 pub mod config;
 pub mod discovery;

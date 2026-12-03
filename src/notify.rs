@@ -223,6 +223,8 @@ mod tests {
             status,
             updated_at: 123,
             message: message.map(ToOwned::to_owned),
+            conversation_id: None,
+            first_prompt: None,
         }
     }
 

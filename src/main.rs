@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use cli::{Command, help_text, parse_args};
 use jeesh::config::load_config_or_default;
 use jeesh::discovery::{AgentInstance, discover_default_agents};
-use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state};
+use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state, merge_with_previous};
 use jeesh::init::{InitOptions, default_home_dir, format_init_report, run_init_in_home};
 use jeesh::notify::{
     NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus,
@@ -130,9 +130,13 @@ fn run_hook(
     };
 
     let stdin_json = read_optional_stdin()?;
-    let state = build_hook_state(event, &pane_id, agent, stdin_json.as_deref())?;
     let store = StateStore::default_runtime();
-    let prev_status = store.read(&pane_id).ok().flatten().map(|s| s.status);
+    let prev = store.read(&pane_id).ok().flatten();
+    let prev_status = prev.as_ref().map(|s| s.status);
+    let state = merge_with_previous(
+        build_hook_state(event, &pane_id, agent, stdin_json.as_deref())?,
+        prev.as_ref(),
+    );
     store.write(&state)?;
 
     let (config, config_warning) = load_config_or_default();
@@ -264,7 +268,9 @@ mod tests {
                 window_name: "zsh".to_string(),
                 command: "claude".to_string(),
                 cwd: "/home/ender/coding/keyboard".to_string(),
+                project: "keyboard".to_string(),
                 title: "✳ cmo".to_string(),
+                display_title: "cmo".to_string(),
                 pid: 160660,
                 session_id: Some("sess-1".to_string()),
                 session_name: Some("keyboard-6c".to_string()),
@@ -284,7 +290,9 @@ mod tests {
                 window_name: "zsh".to_string(),
                 command: "agy".to_string(),
                 cwd: "/home/ender/coding/jeesh".to_string(),
+                project: "jeesh".to_string(),
                 title: "agy".to_string(),
+                display_title: "jeesh".to_string(),
                 pid: 6770,
                 session_id: None,
                 session_name: None,
@@ -302,7 +310,7 @@ mod tests {
         assert!(table.contains("MESSAGE"));
         assert!(table.contains("waiting  claude  %37"));
         assert!(table.contains("keyboard:4"));
-        assert!(table.contains("keyboard-6c"));
+        assert!(table.contains("cmo"));
         assert!(table.contains("Approve bash?"));
         assert!(table.contains("idle     agy     %7"));
     }

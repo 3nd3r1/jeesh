@@ -84,6 +84,8 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
             status: AgentStatus::Idle,
             updated_at: 1_700_000_000,
             message: Some("Ready for input".to_string()),
+            conversation_id: None,
+            first_prompt: None,
         })
         .unwrap();
 

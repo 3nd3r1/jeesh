@@ -125,13 +125,16 @@ fn list_json_and_human_output_enrich_agents_and_prune_stale_state() {
     assert_eq!(agents[0].session_name.as_deref(), Some("keyboard-cmo"));
     assert_eq!(agents[0].agent_role.as_deref(), Some("cmo"));
     assert_eq!(agents[0].message.as_deref(), Some("Approve tool call?"));
+    assert!(!agents[0].project.is_empty());
+    assert_eq!(agents[0].display_title, agents[0].project);
 
-    // Working agy agent sorts second.
+    // Working agy agent sorts second and falls back to first_prompt for display_title.
     assert_eq!(agents[1].pane_id, agy_pane);
     assert_eq!(agents[1].agent, AgentKind::Agy);
     assert_eq!(agents[1].status, AgentStatus::Working);
     assert_eq!(agents[1].tmux_session, "jeesh");
     assert_eq!(agents[1].message.as_deref(), Some("Implement list"));
+    assert_eq!(agents[1].display_title, "Implement list");
 
     // Stale %999.json must be pruned while live pane state files remain.
     assert!(!stale_file.exists(), "stale %999.json should be pruned");
@@ -155,7 +158,7 @@ fn list_json_and_human_output_enrich_agents_and_prune_stale_state() {
     let text = String::from_utf8_lossy(&text_out.stdout);
     assert!(text.contains("STATUS"));
     assert!(text.contains("waiting"));
-    assert!(text.contains("keyboard-cmo"));
+    assert!(text.contains(&agents[0].display_title));
     assert!(text.contains("working"));
     assert!(text.contains("Implement list"));
 }
