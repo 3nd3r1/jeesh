@@ -4,13 +4,21 @@ title: Add manual pane rename override in TUI and Web UI
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:26:00Z'
+updated_date: '2026-12-03T12:23:00Z'
 labels: []
 milestone: m-9
 dependencies:
   - TASK-39
+  - TASK-40
+references:
+  - src/state.rs
+  - src/discovery.rs
+  - src/tui/state.rs
+  - src/web/mod.rs
+  - src/web/index.html
 priority: low
 type: feature
-ordinal: 41000
+ordinal: 15000
 ---
 
 ## Description

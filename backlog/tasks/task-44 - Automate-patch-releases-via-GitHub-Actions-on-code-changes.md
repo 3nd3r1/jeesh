@@ -12,7 +12,7 @@ references:
   - AGENTS.md
 priority: medium
 type: chore
-ordinal: 44000
+ordinal: 25000
 ---
 
 ## Description

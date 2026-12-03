@@ -13,7 +13,7 @@ references:
   - src/discovery.rs
 priority: high
 type: bug
-ordinal: 42000
+ordinal: 1000
 ---
 
 ## Description

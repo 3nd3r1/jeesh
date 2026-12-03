@@ -4,12 +4,21 @@ title: Add kill/close agent pane action in TUI, Web UI, and CLI
 status: To Do
 assignee: []
 created_date: '2026-12-03T07:53:00Z'
+updated_date: '2026-12-03T12:23:00Z'
 labels: []
 milestone: m-8
 dependencies: []
+references:
+  - src/tmux.rs
+  - src/cli.rs
+  - src/tui/state.rs
+  - src/tui/app.rs
+  - src/tui/ui.rs
+  - src/web/mod.rs
+  - src/web/index.html
 priority: high
 type: feature
-ordinal: 30000
+ordinal: 3000
 ---
 
 ## Description

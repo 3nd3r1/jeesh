@@ -4,12 +4,19 @@ title: Resolve native agent titles and first-prompt fallback in discovery
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:26:00Z'
+updated_date: '2026-12-03T12:23:00Z'
 labels: []
 milestone: m-9
 dependencies: []
+references:
+  - src/hook.rs
+  - src/state.rs
+  - src/discovery.rs
+  - Cargo.toml
+  - flake.nix
 priority: high
 type: enhancement
-ordinal: 39000
+ordinal: 10000
 ---
 
 ## Description

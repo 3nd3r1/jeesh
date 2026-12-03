@@ -4,14 +4,17 @@ title: Use target tmux session working directory when spawning new agent windows
 status: To Do
 assignee: []
 created_date: '2026-12-03T11:28:00Z'
+updated_date: '2026-12-03T12:23:00Z'
 labels: []
-milestone: m-9
+milestone: m-8
 dependencies: []
 references:
   - src/tmux.rs
+  - src/tui/app.rs
+  - src/web/mod.rs
 priority: high
 type: bug
-ordinal: 43000
+ordinal: 2000
 ---
 
 ## Description
