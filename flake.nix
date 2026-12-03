@@ -47,9 +47,14 @@
 
             cargoLock.lockFile = ./Cargo.lock;
 
-            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            nativeBuildInputs = [
+              pkgs.pkg-config
+            ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.makeWrapper
             ];
+
+            buildInputs = [ pkgs.sqlite ];
 
             nativeCheckInputs = [ pkgs.tmux ];
 
