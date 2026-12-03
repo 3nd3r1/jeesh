@@ -134,9 +134,13 @@ impl TuiController {
                 let label = self.label_for_pane(&pane_id);
                 match self.tmux.send_control_key(&pane_id, key) {
                     Ok(()) => {
-                        self.state
-                            .set_info(format!("Sent {} to {label}", key.as_tmux_key()));
-                        self.refresh_all();
+                        if key.is_scroll() {
+                            self.refresh_preview();
+                        } else {
+                            self.state
+                                .set_info(format!("Sent {} to {label}", key.as_tmux_key()));
+                            self.refresh_all();
+                        }
                     }
                     Err(err) => self.state.set_error(err.to_string()),
                 }

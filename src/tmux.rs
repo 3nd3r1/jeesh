@@ -14,7 +14,7 @@ use crate::{Error, Result};
 /// Named tmux paste buffer used for bracketed prompt pasting.
 pub const PASTE_BUFFER_NAME: &str = "jeesh";
 
-/// Common approval, navigation, and interrupt control keys for target agent panes.
+/// Common approval, navigation, scroll, and interrupt control keys for target agent panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlKey {
     Accept,
@@ -22,6 +22,9 @@ pub enum ControlKey {
     Interrupt,
     Up,
     Down,
+    PageUp,
+    PageDown,
+    ScrollBottom,
 }
 
 impl ControlKey {
@@ -34,7 +37,16 @@ impl ControlKey {
             Self::Interrupt => "C-c",
             Self::Up => "Up",
             Self::Down => "Down",
+            Self::PageUp => "PPage",
+            Self::PageDown => "NPage",
+            Self::ScrollBottom => "C-End",
         }
+    }
+
+    /// Whether this control key is a viewport scroll action (forwarded silently).
+    #[must_use]
+    pub const fn is_scroll(self) -> bool {
+        matches!(self, Self::PageUp | Self::PageDown | Self::ScrollBottom)
     }
 
     /// Match semantic aliases (case-insensitive) to a [`ControlKey`].
@@ -46,6 +58,9 @@ impl ControlKey {
             "interrupt" | "cancel" | "ctrl-c" | "c-c" => Some(Self::Interrupt),
             "up" => Some(Self::Up),
             "down" => Some(Self::Down),
+            "pageup" | "pgup" | "ppage" => Some(Self::PageUp),
+            "pagedown" | "pgdn" | "npage" => Some(Self::PageDown),
+            "scroll-bottom" | "c-end" | "ctrl-end" => Some(Self::ScrollBottom),
             _ => None,
         }
     }
@@ -74,7 +89,7 @@ pub const FIELD_SEPARATOR: &str = "::jeesh::";
 
 /// Format string passed to `tmux list-panes -a -F`.
 ///
-/// `#{pane_title}` is placed last so `splitn(9, FIELD_SEPARATOR)` preserves arbitrary
+/// `#{pane_title}` is placed last so `splitn(10, FIELD_SEPARATOR)` preserves arbitrary
 /// pane titles verbatim.
 pub const LIST_PANES_FORMAT: &str = concat!(
     "#{pane_id}::jeesh::",
@@ -85,6 +100,7 @@ pub const LIST_PANES_FORMAT: &str = concat!(
     "#{pane_pid}::jeesh::",
     "#{pane_current_path}::jeesh::",
     "#{window_activity}::jeesh::",
+    "#{alternate_on}::jeesh::",
     "#{pane_title}",
 );
 
@@ -565,10 +581,10 @@ pub fn parse_list_panes_output(stdout: &str) -> Result<Vec<PaneInfo>> {
 
 /// Parse a single formatted pane line from `tmux list-panes -a`.
 pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
-    let fields: Vec<&str> = line.splitn(9, FIELD_SEPARATOR).collect();
-    if fields.len() != 9 {
+    let fields: Vec<&str> = line.splitn(10, FIELD_SEPARATOR).collect();
+    if fields.len() != 10 {
         return Err(Error::Parse(format!(
-            "expected 9 fields in tmux pane row, got {}: {line:?}",
+            "expected 10 fields in tmux pane row, got {}: {line:?}",
             fields.len()
         )));
     }
@@ -585,7 +601,8 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
         .map_err(|err| Error::Parse(format!("invalid pane_pid {:?}: {err}", fields[5])))?;
     let cwd = fields[6].to_string();
     let window_activity = fields[7].trim().parse::<u64>().ok().filter(|&ts| ts > 0);
-    let title = fields[8].to_string();
+    let alternate_screen = fields[8].trim() == "1";
+    let title = fields[9].to_string();
     let agent = AgentKind::from_command(&command);
 
     Ok(PaneInfo {
@@ -598,6 +615,7 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
         title,
         pid,
         window_activity,
+        alternate_screen,
         agent,
     })
 }
@@ -734,9 +752,9 @@ mod tests {
     #[test]
     fn parses_panes_with_pipes_spaces_tabs_and_empty_titles() {
         let raw = format!(
-            "%12{s}keyboard{s}4{s}zsh{s}claude{s}7636{s}/home/ender/my project{s}1775000123{s}✳ fix | pipe\t& spaces\n\
-             %7{s}jeesh{s}4{s}work{s}agy{s}6770{s}/home/ender/coding/jeesh{s}{s}\n\
-             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}6559{s}/home/ender/dotfiles{s}0{s}~/dotfiles\n",
+            "%12{s}keyboard{s}4{s}zsh{s}claude{s}7636{s}/home/ender/my project{s}1775000123{s}1{s}✳ fix | pipe\t& spaces\n\
+             %7{s}jeesh{s}4{s}work{s}agy{s}6770{s}/home/ender/coding/jeesh{s}{s}0{s}\n\
+             %0{s}dotfiles{s}1{s}zsh{s}zsh{s}6559{s}/home/ender/dotfiles{s}0{s}0{s}~/dotfiles\n",
             s = FIELD_SEPARATOR
         );
 
@@ -750,17 +768,20 @@ mod tests {
         assert_eq!(panes[0].command, "claude");
         assert_eq!(panes[0].cwd, "/home/ender/my project");
         assert_eq!(panes[0].window_activity, Some(1_775_000_123));
+        assert!(panes[0].alternate_screen);
         assert_eq!(panes[0].title, "✳ fix | pipe\t& spaces");
         assert_eq!(panes[0].pid, 7636);
         assert_eq!(panes[0].agent, Some(AgentKind::Claude));
 
         assert_eq!(panes[1].pane_id, "%7");
         assert_eq!(panes[1].window_activity, None);
+        assert!(!panes[1].alternate_screen);
         assert_eq!(panes[1].title, "");
         assert_eq!(panes[1].agent, Some(AgentKind::Agy));
 
         assert_eq!(panes[2].pane_id, "%0");
         assert_eq!(panes[2].window_activity, None);
+        assert!(!panes[2].alternate_screen);
         assert_eq!(panes[2].agent, None);
     }
 
@@ -769,7 +790,7 @@ mod tests {
         assert!(parse_pane_line("too|few|fields").is_err());
 
         let bad_pid = format!(
-            "%1{s}main{s}0{s}w{s}agy{s}not-a-pid{s}/tmp{s}1700000000{s}t",
+            "%1{s}main{s}0{s}w{s}agy{s}not-a-pid{s}/tmp{s}1700000000{s}0{s}t",
             s = FIELD_SEPARATOR
         );
         assert!(parse_pane_line(&bad_pid).is_err());

@@ -390,26 +390,11 @@ impl AppState {
             KeyCode::Char('x') if ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Interrupt)
             }
-            KeyCode::PageUp => {
-                self.scroll_preview_up(PREVIEW_SCROLL_STEP);
-                AppAction::None
-            }
-            KeyCode::Char('u') if ctrl => {
-                self.scroll_preview_up(PREVIEW_SCROLL_STEP);
-                AppAction::None
-            }
-            KeyCode::PageDown => {
-                self.scroll_preview_down(PREVIEW_SCROLL_STEP);
-                AppAction::None
-            }
-            KeyCode::Char('d') if ctrl => {
-                self.scroll_preview_down(PREVIEW_SCROLL_STEP);
-                AppAction::None
-            }
-            KeyCode::Char('G') if !ctrl => {
-                self.preview_scroll_up = 0;
-                AppAction::None
-            }
+            KeyCode::PageUp => self.handle_preview_scroll_up(),
+            KeyCode::Char('u') if ctrl => self.handle_preview_scroll_up(),
+            KeyCode::PageDown => self.handle_preview_scroll_down(),
+            KeyCode::Char('d') if ctrl => self.handle_preview_scroll_down(),
+            KeyCode::Char('G') if !ctrl => self.handle_preview_scroll_bottom(),
             KeyCode::Char('q') | KeyCode::Esc if !ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('s') if !ctrl && !is_repeat => {
                 self.toggle_sort_mode();
@@ -584,6 +569,35 @@ impl AppState {
             self.set_info("No agent selected");
             AppAction::None
         }
+    }
+
+    fn selected_uses_alternate_screen(&self) -> bool {
+        self.selected_agent()
+            .is_some_and(|agent| agent.alternate_screen)
+    }
+
+    fn handle_preview_scroll_up(&mut self) -> AppAction {
+        if self.selected_uses_alternate_screen() {
+            return self.dispatch_control_key(ControlKey::PageUp);
+        }
+        self.scroll_preview_up(PREVIEW_SCROLL_STEP);
+        AppAction::None
+    }
+
+    fn handle_preview_scroll_down(&mut self) -> AppAction {
+        if self.selected_uses_alternate_screen() {
+            return self.dispatch_control_key(ControlKey::PageDown);
+        }
+        self.scroll_preview_down(PREVIEW_SCROLL_STEP);
+        AppAction::None
+    }
+
+    fn handle_preview_scroll_bottom(&mut self) -> AppAction {
+        if self.selected_uses_alternate_screen() {
+            return self.dispatch_control_key(ControlKey::ScrollBottom);
+        }
+        self.preview_scroll_up = 0;
+        AppAction::None
     }
 
     fn scroll_preview_up(&mut self, lines: usize) {
@@ -845,6 +859,7 @@ mod tests {
             agent_role: None,
             status_updated_at: None,
             window_activity: None,
+            alternate_screen: false,
             message: None,
         }
     }
@@ -1360,6 +1375,52 @@ mod tests {
             state.handle_key_event(key(KeyCode::Char('j'))),
             AppAction::SelectionChanged("%2".to_string())
         );
+        assert_eq!(state.preview_scroll_up(), 0);
+    }
+
+    #[test]
+    fn alternate_screen_panes_forward_scroll_keys_to_tmux() {
+        let mut claude = make_agent("%34", "app", 0, AgentKind::Claude, AgentStatus::Idle);
+        claude.alternate_screen = true;
+        let agy = make_agent("%11", "app", 1, AgentKind::Agy, AgentStatus::Idle);
+        let mut state = AppState::from_agents(vec![claude, agy]);
+
+        assert_eq!(
+            state.handle_key_event(ctrl_key('u')),
+            AppAction::SendControlKey {
+                pane_id: "%34".to_string(),
+                key: ControlKey::PageUp,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::PageUp)),
+            AppAction::SendControlKey {
+                pane_id: "%34".to_string(),
+                key: ControlKey::PageUp,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(ctrl_key('d')),
+            AppAction::SendControlKey {
+                pane_id: "%34".to_string(),
+                key: ControlKey::PageDown,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::PageDown)),
+            AppAction::SendControlKey {
+                pane_id: "%34".to_string(),
+                key: ControlKey::PageDown,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('G'))),
+            AppAction::SendControlKey {
+                pane_id: "%34".to_string(),
+                key: ControlKey::ScrollBottom,
+            }
+        );
+        // Local scroll offset stays 0 for alternate-screen panes.
         assert_eq!(state.preview_scroll_up(), 0);
     }
 }

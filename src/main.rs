@@ -272,6 +272,7 @@ mod tests {
                 agent_role: Some("cmo".to_string()),
                 status_updated_at: Some(456),
                 window_activity: None,
+                alternate_screen: false,
                 message: Some("Approve bash?".to_string()),
             },
             AgentInstance {
@@ -291,6 +292,7 @@ mod tests {
                 agent_role: None,
                 status_updated_at: Some(400),
                 window_activity: None,
+                alternate_screen: false,
                 message: None,
             },
         ];

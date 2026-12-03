@@ -37,6 +37,8 @@ pub struct AgentInstance {
     pub status_updated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_activity: Option<u64>,
+    #[serde(default)]
+    pub alternate_screen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -145,6 +147,7 @@ pub fn enrich_and_sort(
                 agent_role: claude.and_then(|s| s.agent.clone()),
                 status_updated_at,
                 window_activity: pane.window_activity,
+                alternate_screen: pane.alternate_screen,
                 message,
             })
         })
@@ -193,6 +196,7 @@ mod tests {
             title: title.to_string(),
             pid,
             window_activity: None,
+            alternate_screen: false,
             agent: AgentKind::from_command(cmd),
         }
     }

@@ -731,6 +731,7 @@ mod tests {
             agent_role: None,
             status_updated_at: None,
             window_activity: None,
+            alternate_screen: false,
             message: None,
         }
     }
