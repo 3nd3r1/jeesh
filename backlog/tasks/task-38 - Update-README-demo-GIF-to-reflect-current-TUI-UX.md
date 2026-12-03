@@ -1,11 +1,10 @@
 ---
 id: TASK-38
 title: Update README demo GIF to reflect current TUI UX
-status: Done
-assignee:
-  - '@agy'
+status: To Do
+assignee: []
 created_date: '2026-12-03T07:59:00Z'
-updated_date: '2026-12-03T08:02:00Z'
+updated_date: '2026-12-03T13:15:00Z'
 labels: []
 milestone: m-8
 dependencies: []
@@ -22,9 +21,8 @@ The current `docs/assets/demo.gif` was recorded before recent UX updates (recent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 `docs/assets/demo.gif` showcases the current TUI layout (recent-first default, `s` sort toggle, `ready`/`working` status badges, live ANSI preview, prompt send, full-width toggle, and spawn modal)
+- [ ] #1 `docs/assets/demo.gif` showcases the current TUI layout (recent-first default, `s` sort toggle, `ready`/`working` status badges, live ANSI preview, prompt send, full-width toggle, and spawn modal)
 - [x] #2 `README.md` alt text and demo description match the updated GIF
-- [x] #3 `demo/run.sh` uses the current repo binary and produces a clean demo without touching the live tmux server
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -35,6 +33,19 @@ The current `docs/assets/demo.gif` was recorded before recent UX updates (recent
 3. Render `docs/assets/demo.gif` via `nix-shell -p vhs` and visually inspect the generated frames.
 4. Update `README.md` GIF alt text to match the current UX and run `make check`.
 <!-- SECTION:PLAN:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @agy
+created: 2026-12-03T13:15:00Z
+
+---
+
+Coming back to this after upcoming UI changes. Replaced the broken mock GIF with a real claude + agy tmux popup recording (d8f01e8) and deleted the old mock demo/run.sh and demo/demo.tape. Next pass needs to be simpler and easier to follow (less going on at once) and clearly show jumping to a pane with 'o'.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
