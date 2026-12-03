@@ -2,15 +2,164 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump level"
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    name: Prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag: ${{ steps.tag.outputs.tag }}
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - name: Checkout repository
+        if: github.ref_type != 'tag'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check whether to release
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          head_subject="$(git log -1 --pretty=%s)"
+          if [[ "${head_subject}" == chore\(release\):* ]]; then
+            echo "Skipping: HEAD is already a release commit (${head_subject})."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+            echo "Skipping: HEAD is already tagged."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          latest_tag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+          if [[ -n "${latest_tag}" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            changed="$(git diff --name-only "${latest_tag}..HEAD" -- src Cargo.toml Cargo.lock flake.nix flake.lock)"
+            if [[ -z "${changed}" ]]; then
+              echo "Skipping: no code or packaging changes since ${latest_tag}."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "mode=bump" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        if: steps.check.outputs.mode == 'bump'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bump version, commit, and tag
+        id: tag
+        if: steps.check.outputs.should_release == 'true'
+        shell: bash
+        env:
+          BUMP_LEVEL: ${{ inputs.bump || 'patch' }}
+          PREPARE_MODE: ${{ steps.check.outputs.mode }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${PREPARE_MODE}" == "tag" ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "ref=${GITHUB_REF}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          next_version="$(python3 - <<'PY'
+          import os, pathlib, re, tomllib
+
+          path = pathlib.Path("Cargo.toml")
+          text = path.read_text(encoding="utf-8")
+          current = tomllib.loads(text)["package"]["version"]
+          major, minor, patch = (int(part) for part in current.split("."))
+
+          bump = os.environ.get("BUMP_LEVEL", "patch")
+          if bump == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif bump == "minor":
+              minor, patch = minor + 1, 0
+          elif bump == "patch":
+              patch += 1
+          else:
+              raise SystemExit(f"unsupported bump level: {bump}")
+
+          next_ver = f"{major}.{minor}.{patch}"
+          updated, count = re.subn(
+              r'(?ms)^(\[package\].*?^version\s*=\s*")[^"]+(")',
+              rf'\g<1>{next_ver}\g<2>',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit("failed to update [package] version in Cargo.toml")
+
+          path.write_text(updated, encoding="utf-8")
+          print(next_ver)
+          PY
+          )"
+          next_tag="v${next_version}"
+
+          if git rev-parse -q --verify "refs/tags/${next_tag}" >/dev/null; then
+            echo "Error: tag ${next_tag} already exists." >&2
+            exit 1
+          fi
+
+          cargo update --workspace
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore(release): bump version to ${next_tag}"
+          git tag -a "${next_tag}" -m "${next_tag}"
+          git push --atomic origin HEAD:main "refs/tags/${next_tag}"
+
+          echo "tag=${next_tag}" >> "$GITHUB_OUTPUT"
+          echo "ref=refs/tags/${next_tag}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.target }}
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,6 +176,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -37,14 +188,15 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package tarball
+        id: package
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          archive="jeesh-${tag}-${{ matrix.target }}.tar.gz"
+          archive="jeesh-${RELEASE_TAG}-${{ matrix.target }}.tar.gz"
           tar -czf "${archive}" -C "target/${{ matrix.target }}/release" jeesh
           echo "archive=${archive}" >> "$GITHUB_OUTPUT"
-        id: package
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -54,7 +206,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
@@ -70,7 +222,8 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "${GITHUB_REF_NAME}" \
+          gh release create "${RELEASE_TAG}" dist/* \
+            --title "${RELEASE_TAG}" \
             --generate-notes

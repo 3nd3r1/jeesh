@@ -38,15 +38,16 @@ A tmux-native console (popup TUI + local Web UI + CLI) for viewing, prompting, a
 
 ## Releases
 
-- Cut releases at milestone boundaries or after meaningful user-facing fixes (don't tag every commit).
-- SemVer (pre-1.0): bump patch (`0.x.Y`) for bug fixes only; bump minor (`0.X.0`) for new features, CLI commands, config options, or UX/default changes.
-- Release steps:
+- SemVer (pre-1.0): patch (`0.x.Y`) for fixes and routine updates; minor (`0.X.0`) for new features, CLI commands, config options, or UX/default changes.
+- **Automated patch releases**: pushing to `main` with changes under `src/**`, `Cargo.toml`, `Cargo.lock`, `flake.nix`, or `flake.lock` runs `.github/workflows/release.yml`, which bumps the patch version in `Cargo.toml`, refreshes `Cargo.lock`, commits `chore(release): bump version to vX.Y.Z`, tags `vX.Y.Z`, and publishes the 4-target GitHub Release (`checksums.txt` + generated notes). Docs/backlog-only pushes and `chore(release):` commits are ignored.
+- **Manual minor/major releases**:
+  - Either trigger `.github/workflows/release.yml` via `workflow_dispatch` (`gh workflow run release.yml -f bump=minor`), or:
   1. Run `nix-shell --run "make check"` and confirm a clean working tree.
-  2. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`nix-shell --run "cargo check"`).
+  2. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`nix-shell --run "cargo update --workspace"`).
   3. Commit as `chore(release): bump version to vX.Y.Z`.
   4. Create annotated tag: `git tag -a vX.Y.Z -m "vX.Y.Z"`.
-  5. Push `main` and tag (`git push origin main vX.Y.Z`) — `.github/workflows/release.yml` builds Linux/macOS binaries, `checksums.txt`, and publishes the GitHub Release with generated notes.
-  6. To update the locally installed Nix binary, run `nix flake update jeesh` in `~/dotfiles` and rebuild.
+  5. Push `main` and tag (`git push origin main vX.Y.Z`).
+- To update the locally installed Nix binary, run `nix flake update jeesh` in `~/dotfiles` and rebuild.
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 1.55.3 -->
