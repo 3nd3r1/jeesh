@@ -458,7 +458,7 @@ mod tests {
             .write(&HookState {
                 pane: agy_pane.clone(),
                 agent: Some(AgentKind::Agy),
-                status: AgentStatus::Working,
+                status: AgentStatus::Idle,
                 updated_at: 100,
                 message: None,
             })

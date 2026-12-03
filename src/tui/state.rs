@@ -748,14 +748,22 @@ pub fn order_agents(
     }
 }
 
-/// Flat recent-first ordering based on latest activity (`status_updated_at` /
-/// tmux `window_activity` / `started_at`), with deterministic fallback ordering
-/// when timestamps are equal or absent.
+const fn recent_status_bucket(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::Working => 0,
+        AgentStatus::Waiting | AgentStatus::Idle | AgentStatus::Unknown => 1,
+    }
+}
+
+/// Flat recent-first ordering pinning active `working` panes above ready/unknown
+/// panes, ordered within each bucket by latest activity (`status_updated_at` /
+/// `started_at` / tmux `window_activity`) descending with deterministic fallbacks.
 #[must_use]
 pub fn order_agents_recent(mut agents: Vec<AgentInstance>) -> (Vec<AgentInstance>, Vec<ListRow>) {
     agents.sort_by(|a, b| {
-        Reverse(a.last_activity_at())
-            .cmp(&Reverse(b.last_activity_at()))
+        recent_status_bucket(a.status)
+            .cmp(&recent_status_bucket(b.status))
+            .then_with(|| Reverse(a.last_activity_at()).cmp(&Reverse(b.last_activity_at())))
             .then_with(|| a.status.cmp(&b.status))
             .then_with(|| a.tmux_session.cmp(&b.tmux_session))
             .then_with(|| a.window_index.cmp(&b.window_index))
@@ -904,7 +912,8 @@ mod tests {
 
         assert_eq!(state.sort_mode(), SortMode::Recent);
         let pane_order: Vec<&str> = state.agents().iter().map(|a| a.pane_id.as_str()).collect();
-        assert_eq!(pane_order, vec!["%3", "%2", "%4", "%1", "%5", "%6"]);
+        // Working panes (%1 ts=100, %5 no ts) stay pinned above ready/unknown panes (%3, %2, %4, %6).
+        assert_eq!(pane_order, vec!["%1", "%5", "%3", "%2", "%4", "%6"]);
         assert_eq!(
             state.rows(),
             &[
@@ -921,40 +930,68 @@ mod tests {
     }
 
     #[test]
+    fn recent_sort_pins_working_above_newer_idle_and_orders_recency_within_buckets() {
+        let mut working_old = make_agent("%1", "alpha", 0, AgentKind::Claude, AgentStatus::Working);
+        working_old.status_updated_at = Some(100);
+        let mut working_new = make_agent("%2", "beta", 0, AgentKind::Agy, AgentStatus::Working);
+        working_new.status_updated_at = Some(250);
+        let mut idle_newest = make_agent("%3", "gamma", 0, AgentKind::Claude, AgentStatus::Idle);
+        idle_newest.status_updated_at = Some(900);
+        let mut waiting_newer =
+            make_agent("%4", "delta", 0, AgentKind::Claude, AgentStatus::Waiting);
+        waiting_newer.status_updated_at = Some(700);
+        let mut unknown_mid = make_agent("%5", "eps", 0, AgentKind::Agy, AgentStatus::Unknown);
+        unknown_mid.window_activity = Some(500);
+
+        let state = AppState::from_agents(vec![
+            idle_newest,
+            working_old,
+            unknown_mid,
+            waiting_newer,
+            working_new,
+        ]);
+
+        let pane_order: Vec<&str> = state.agents().iter().map(|a| a.pane_id.as_str()).collect();
+        // Working bucket (%2 ts=250, %1 ts=100) precedes ready/unknown bucket (%3 ts=900, %4 ts=700, %5 ts=500).
+        assert_eq!(pane_order, vec!["%2", "%1", "%3", "%4", "%5"]);
+    }
+
+    #[test]
     fn toggle_sort_mode_switches_between_recent_and_project_preserving_selection() {
-        let mut a = make_agent("%1", "alpha", 0, AgentKind::Claude, AgentStatus::Idle);
+        let mut a = make_agent("%1", "alpha", 0, AgentKind::Claude, AgentStatus::Waiting);
         a.status_updated_at = Some(500);
         let mut b = make_agent("%2", "zeta", 0, AgentKind::Agy, AgentStatus::Working);
         b.status_updated_at = Some(100);
 
         let mut state = AppState::from_agents(vec![b, a]);
         assert_eq!(state.sort_mode(), SortMode::Recent);
-        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
-
-        // Move selection to %2 (second in recent order).
-        assert_eq!(
-            state.handle_key_event(key(KeyCode::Char('j'))),
-            AppAction::SelectionChanged("%2".to_string())
-        );
+        // Working %2 is pinned first in Recent mode.
         assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
 
-        // Toggle to Project mode with `s`: zeta (Working) moves to first group, selection stays on %2.
+        // Move selection to %1 (second in recent order).
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('j'))),
+            AppAction::SelectionChanged("%1".to_string())
+        );
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
+
+        // Toggle to Project mode with `s`: alpha (Waiting) moves to first group, selection stays on %1.
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char('s'))),
             AppAction::None
         );
         assert_eq!(state.sort_mode(), SortMode::Project);
-        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
         assert_eq!(state.selected_index(), Some(0));
         assert!(matches!(state.rows()[0], ListRow::SessionHeader { .. }));
 
-        // Toggle back to Recent mode with `s`: %2 moves back to index 1, selection stays on %2.
+        // Toggle back to Recent mode with `s`: %1 moves back to index 1, selection stays on %1.
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char('s'))),
             AppAction::None
         );
         assert_eq!(state.sort_mode(), SortMode::Recent);
-        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
         assert_eq!(state.selected_index(), Some(1));
     }
 
@@ -1020,11 +1057,12 @@ mod tests {
         );
         assert_eq!(state.selected_agent().unwrap().pane_id, "%20");
 
-        // %20 becomes Waiting and jumps to index 0; selection must follow %20.
-        let changed = state.apply_agents(vec![
-            make_agent("%10", "alpha", 0, AgentKind::Claude, AgentStatus::Working),
-            make_agent("%20", "beta", 0, AgentKind::Agy, AgentStatus::Waiting),
-        ]);
+        // %20 starts Working with a newer timestamp and jumps to index 0; selection must follow %20.
+        let mut a10 = make_agent("%10", "alpha", 0, AgentKind::Claude, AgentStatus::Working);
+        a10.status_updated_at = Some(100);
+        let mut a20 = make_agent("%20", "beta", 0, AgentKind::Agy, AgentStatus::Working);
+        a20.status_updated_at = Some(200);
+        let changed = state.apply_agents(vec![a10, a20]);
         assert!(!changed);
         assert_eq!(state.selected_index(), Some(0));
         assert_eq!(state.selected_agent().unwrap().pane_id, "%20");
@@ -1059,15 +1097,20 @@ mod tests {
         a4.status_updated_at = Some(100);
 
         let mut state = AppState::from_agents(vec![a1, a2, a3, a4]);
-        // Order: %1 (Waiting -> ready), %2 (Working), %3 (Idle -> ready), %4 (Unknown)
+        // Order: %2 (Working), %1 (Waiting -> ready), %3 (Idle -> ready), %4 (Unknown)
 
-        assert_eq!(state.selected_agent().unwrap().pane_id, "%1");
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%2");
         // Clamp at top
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char('k'))),
             AppAction::None
         );
 
+        // Next ready from %2 -> %1
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char(']'))),
+            AppAction::SelectionChanged("%1".to_string())
+        );
         // Next ready from %1 -> %3
         assert_eq!(
             state.handle_key_event(key(KeyCode::Char(']'))),

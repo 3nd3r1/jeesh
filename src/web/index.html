@@ -704,6 +704,10 @@
         return `${Math.floor(diff / 86400)}d`;
       }
 
+      function recentBucket(status) {
+        return status === "working" ? 0 : 1;
+      }
+
       function statusRank(status) {
         if (status === "waiting") return 0;
         if (status === "working") return 1;
@@ -734,11 +738,13 @@
         const list = [...state.agents];
         if (state.sortMode === "recent") {
           list.sort((a, b) =>
+            (recentBucket(a.status) - recentBucket(b.status)) ||
             (lastActivity(b) - lastActivity(a)) ||
             (statusRank(a.status) - statusRank(b.status)) ||
             a.tmux_session.localeCompare(b.tmux_session) ||
             (a.window_index - b.window_index) ||
-            (paneNum(a.pane_id) - paneNum(b.pane_id))
+            (paneNum(a.pane_id) - paneNum(b.pane_id)) ||
+            a.pane_id.localeCompare(b.pane_id)
           );
           return list;
         }
