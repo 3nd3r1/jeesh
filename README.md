@@ -10,15 +10,7 @@
 
 ## Demo
 
-![jeesh popup showing session-grouped agents sorted waiting first, live ANSI pane preview, full-width toggle, prompt composer, and spawn modal](docs/assets/demo.gif)
-
-Run the self-contained demo on an isolated tmux socket without touching your live tmux sessions:
-
-```sh
-./demo/run.sh
-```
-
-The script builds `jeesh` if needed, starts three mock sessions (`api`, `web`, `infra`) with `claude` and `agy` panes, writes sample hook states, and tears everything down on exit.
+![jeesh popup showing recent-first agent list with ready/working status badges, project sort toggle, live ANSI pane preview, prompt composer, full-width toggle, and spawn modal](docs/assets/demo.gif)
 
 ## Install
 
