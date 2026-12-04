@@ -103,6 +103,8 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
     assert!(html.contains("ansiToHtml"));
     assert!(html.contains("gridView"));
     assert!(html.contains("spawnModal"));
+    assert!(html.contains("closePaneBtn"));
+    assert!(html.contains("killModal"));
     assert!(html.contains("sortProjectBtn"));
 
     // 2. GET /api/agents returns discovered agy pane with hook state.
@@ -172,6 +174,31 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
         "POST",
         "/api/spawn",
         Some(r#"{"session":"no-such-session","agent":"claude"}"#),
+    );
+    assert_eq!(status, 404);
+
+    // 7. POST /api/panes/%25N/kill closes the pane, removes its hook state, and 404s on repeat.
+    let state_file = state_dir.join(format!("{pane_id}.json"));
+    assert!(state_file.exists());
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        &format!("/api/panes/{encoded_pane}/kill"),
+        None,
+    );
+    assert_eq!(status, 200, "kill failed: {body}");
+    assert!(!state_file.exists(), "expected hook state to be removed");
+
+    let (status, body) = http_request(addr, "GET", "/api/agents", None);
+    assert_eq!(status, 200);
+    let remaining: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert!(remaining.is_empty(), "expected closed pane to disappear");
+
+    let (status, _) = http_request(
+        addr,
+        "POST",
+        &format!("/api/panes/{encoded_pane}/kill"),
+        None,
     );
     assert_eq!(status, 404);
 }

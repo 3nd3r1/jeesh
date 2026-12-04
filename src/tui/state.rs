@@ -41,6 +41,7 @@ pub enum InputMode {
     Normal,
     Prompt,
     Spawn,
+    ConfirmKill,
 }
 
 /// Overlay modal state for spawning a new agent window (`N`).
@@ -49,6 +50,16 @@ pub struct SpawnPickerState {
     pub sessions: Vec<SessionInfo>,
     pub selected_session: usize,
     pub agent: AgentKind,
+}
+
+/// Overlay modal state for confirming closing/killing an agent pane (`x`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmKillState {
+    pub pane_id: String,
+    pub agent: AgentKind,
+    pub tmux_session: String,
+    pub window_index: u32,
+    pub display_name: String,
 }
 
 /// Non-fatal feedback or error banner shown in the footer.
@@ -85,6 +96,7 @@ pub enum AppAction {
     JumpToPane { pane_id: String },
     OpenSpawnPicker,
     SpawnAgent { session: String, agent: AgentKind },
+    KillPane { pane_id: String },
     Quit,
 }
 
@@ -103,6 +115,7 @@ pub struct AppState {
     prompt_input: String,
     prompt_cursor: usize,
     spawn_picker: Option<SpawnPickerState>,
+    confirm_kill: Option<ConfirmKillState>,
     full_width_preview: bool,
     preview: String,
     preview_scroll_up: usize,
@@ -128,6 +141,7 @@ impl AppState {
             prompt_input: String::new(),
             prompt_cursor: 0,
             spawn_picker: None,
+            confirm_kill: None,
             full_width_preview: false,
             preview: String::new(),
             preview_scroll_up: 0,
@@ -261,6 +275,11 @@ impl AppState {
         self.spawn_picker.as_ref()
     }
 
+    #[must_use]
+    pub fn confirm_kill(&self) -> Option<&ConfirmKillState> {
+        self.confirm_kill.as_ref()
+    }
+
     /// Open the spawn picker modal with discovered tmux sessions, pre-selecting
     /// the current agent's session and kind when available.
     pub fn open_spawn_picker(&mut self, sessions: Vec<SessionInfo>) {
@@ -364,6 +383,14 @@ impl AppState {
         } else if changed {
             self.clear_preview();
         }
+        if let Some(ref confirm) = self.confirm_kill
+            && !self.agents.iter().any(|a| a.pane_id == confirm.pane_id)
+        {
+            self.confirm_kill = None;
+            if self.mode == InputMode::ConfirmKill {
+                self.mode = InputMode::Normal;
+            }
+        }
         changed
     }
 
@@ -378,6 +405,7 @@ impl AppState {
             InputMode::Normal => self.handle_normal_key(key),
             InputMode::Prompt => self.handle_prompt_key(key),
             InputMode::Spawn => self.handle_spawn_key(key),
+            InputMode::ConfirmKill => self.handle_confirm_kill_key(key),
         }
     }
 
@@ -401,6 +429,22 @@ impl AppState {
                 AppAction::None
             }
             KeyCode::Char('N') if !ctrl && !is_repeat => AppAction::OpenSpawnPicker,
+            KeyCode::Char('x') if !ctrl && !is_repeat => {
+                if let Some(agent) = self.selected_agent() {
+                    self.confirm_kill = Some(ConfirmKillState {
+                        pane_id: agent.pane_id.clone(),
+                        agent: agent.agent,
+                        tmux_session: agent.tmux_session.clone(),
+                        window_index: agent.window_index,
+                        display_name: agent.display_name().to_string(),
+                    });
+                    self.mode = InputMode::ConfirmKill;
+                    self.clear_notice();
+                } else {
+                    self.set_info("No agent selected");
+                }
+                AppAction::None
+            }
             KeyCode::Char('j') | KeyCode::Down if !ctrl => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up if !ctrl => self.move_selection(-1),
             KeyCode::Char(']') if !ctrl => self.jump_ready(1),
@@ -492,6 +536,36 @@ impl AppState {
                     Some(session) => AppAction::SpawnAgent { session, agent },
                     None => AppAction::None,
                 }
+            }
+            _ => AppAction::None,
+        }
+    }
+
+    fn handle_confirm_kill_key(&mut self, key: KeyEvent) -> AppAction {
+        let is_repeat = key.kind == KeyEventKind::Repeat;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        let Some(confirm) = self.confirm_kill.as_ref() else {
+            self.mode = InputMode::Normal;
+            return AppAction::None;
+        };
+
+        match key.code {
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') if !ctrl && !is_repeat => {
+                let pane_id = confirm.pane_id.clone();
+                self.confirm_kill = None;
+                self.mode = InputMode::Normal;
+                AppAction::KillPane { pane_id }
+            }
+            KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') if !ctrl && !is_repeat => {
+                self.confirm_kill = None;
+                self.mode = InputMode::Normal;
+                AppAction::None
+            }
+            KeyCode::Char('c') if ctrl && !is_repeat => {
+                self.confirm_kill = None;
+                self.mode = InputMode::Normal;
+                AppAction::None
             }
             _ => AppAction::None,
         }
@@ -1510,5 +1584,64 @@ mod tests {
         );
         // Local scroll offset stays 0 for alternate-screen panes.
         assert_eq!(state.preview_scroll_up(), 0);
+    }
+
+    #[test]
+    fn confirm_kill_modal_handles_cancel_confirm_empty_and_disappeared_pane() {
+        let mut empty = AppState::new();
+        assert_eq!(
+            empty.handle_key_event(key(KeyCode::Char('x'))),
+            AppAction::None
+        );
+        assert_eq!(empty.mode(), InputMode::Normal);
+        assert_eq!(
+            empty.notice(),
+            Some(&StatusNotice::Info("No agent selected".to_string()))
+        );
+
+        let mut state = AppState::from_agents(vec![
+            make_agent("%10", "jeesh", 1, AgentKind::Claude, AgentStatus::Idle),
+            make_agent("%20", "app", 2, AgentKind::Agy, AgentStatus::Working),
+        ]);
+        // Working pane %20 is pinned first in recent sort.
+        assert_eq!(state.selected_agent().unwrap().pane_id, "%20");
+
+        // Open confirm modal with `x`, then cancel with `n`.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('x'))),
+            AppAction::None
+        );
+        assert_eq!(state.mode(), InputMode::ConfirmKill);
+        assert_eq!(state.confirm_kill().unwrap().pane_id, "%20");
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('n'))),
+            AppAction::None
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert!(state.confirm_kill().is_none());
+
+        // Re-open with `x`, confirm with `y` -> emits KillPane for %20.
+        state.handle_key_event(key(KeyCode::Char('x')));
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('y'))),
+            AppAction::KillPane {
+                pane_id: "%20".to_string()
+            }
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert!(state.confirm_kill().is_none());
+
+        // If the target pane disappears while the confirm modal is open, cancel it cleanly.
+        state.handle_key_event(key(KeyCode::Char('x')));
+        assert_eq!(state.mode(), InputMode::ConfirmKill);
+        state.apply_agents(vec![make_agent(
+            "%10",
+            "jeesh",
+            1,
+            AgentKind::Claude,
+            AgentStatus::Idle,
+        )]);
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert!(state.confirm_kill().is_none());
     }
 }

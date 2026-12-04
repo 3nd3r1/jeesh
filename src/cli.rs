@@ -11,6 +11,7 @@ pub enum HelpTopic {
     List,
     Capture,
     Send,
+    Kill,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,9 @@ pub enum Command {
         pane: String,
         key: Option<String>,
         message: Option<String>,
+    },
+    Kill {
+        pane: String,
     },
     Help(HelpTopic),
     Version,
@@ -88,6 +92,7 @@ where
         "list" => parse_list(rest),
         "capture" => parse_capture(rest),
         "send" => parse_send(rest),
+        "kill" => parse_kill(rest),
         other => Err(ParseError::new(
             HelpTopic::Root,
             format!("unknown command or option: {other}"),
@@ -105,6 +110,7 @@ fn parse_help(args: &[String]) -> Result<Command, ParseError> {
             "list" => Ok(Command::Help(HelpTopic::List)),
             "capture" => Ok(Command::Help(HelpTopic::Capture)),
             "send" => Ok(Command::Help(HelpTopic::Send)),
+            "kill" => Ok(Command::Help(HelpTopic::Kill)),
             other => Err(ParseError::new(
                 HelpTopic::Root,
                 format!("unknown help topic: {other}"),
@@ -340,6 +346,34 @@ fn parse_send(args: &[String]) -> Result<Command, ParseError> {
     Ok(Command::Send { pane, key, message })
 }
 
+fn parse_kill(args: &[String]) -> Result<Command, ParseError> {
+    let mut pane: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help(HelpTopic::Kill)),
+            flag if flag.starts_with('-') => {
+                return Err(ParseError::new(
+                    HelpTopic::Kill,
+                    format!("unknown option for kill: {flag}"),
+                ));
+            }
+            value => {
+                if pane.is_some() {
+                    return Err(ParseError::new(
+                        HelpTopic::Kill,
+                        format!("unexpected extra argument for kill: {value}"),
+                    ));
+                }
+                pane = Some(value.to_string());
+            }
+        }
+    }
+
+    let pane =
+        pane.ok_or_else(|| ParseError::new(HelpTopic::Kill, "missing required <pane> argument"))?;
+    Ok(Command::Kill { pane })
+}
+
 pub fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Root => {
@@ -356,6 +390,7 @@ Commands:
   list              List discovered live agent panes
   capture <pane>    Capture live ANSI output from a target pane
   send <pane>       Send a prompt or key to a target pane
+  kill <pane>       Close a target agent pane and clean up its state
   help [command]    Show help for jeesh or a subcommand
 
 Options:
@@ -441,6 +476,17 @@ Options:
 
 When neither --key nor <message> is given, prompt text is read from stdin."
         }
+
+        HelpTopic::Kill => {
+            "\
+Close a target tmux pane and remove its hook state
+
+Usage:
+  jeesh kill <pane>
+
+Options:
+  -h, --help        Print help"
+        }
     }
 }
 
@@ -509,6 +555,33 @@ mod tests {
             Command::Capture {
                 pane: "%42".to_string()
             }
+        );
+    }
+
+    #[test]
+    fn parses_kill_subcommand() {
+        assert_eq!(
+            parse_args(["kill", "%42"]).unwrap(),
+            Command::Kill {
+                pane: "%42".to_string()
+            }
+        );
+        assert_eq!(
+            parse_args(["kill", "--help"]).unwrap(),
+            Command::Help(HelpTopic::Kill)
+        );
+        assert_eq!(
+            parse_args(["help", "kill"]).unwrap(),
+            Command::Help(HelpTopic::Kill)
+        );
+        assert_eq!(parse_args(["kill"]).unwrap_err().topic, HelpTopic::Kill);
+        assert_eq!(
+            parse_args(["kill", "%1", "%2"]).unwrap_err().topic,
+            HelpTopic::Kill
+        );
+        assert_eq!(
+            parse_args(["kill", "--bogus"]).unwrap_err().topic,
+            HelpTopic::Kill
         );
     }
 

@@ -166,6 +166,18 @@ impl TuiController {
                 }
                 LoopControl::Continue
             }
+            AppAction::KillPane { pane_id } => {
+                let label = self.label_for_pane(&pane_id);
+                match self.tmux.kill_pane(&pane_id) {
+                    Ok(()) => {
+                        let _ = self.state_store.remove(&pane_id);
+                        self.state.set_info(format!("Closed {label}"));
+                        self.refresh_all();
+                    }
+                    Err(err) => self.state.set_error(err.to_string()),
+                }
+                LoopControl::Continue
+            }
             AppAction::Quit => LoopControl::Quit,
         }
     }
@@ -685,5 +697,86 @@ mod tests {
             canonical_work.display(),
             controller.state.agents()
         );
+    }
+
+    #[test]
+    fn controller_kills_selected_pane_with_confirmation_and_cleans_hook_state() {
+        use crate::tui::state::InputMode;
+
+        let tmux = IsolatedTmux::start();
+        let pane = tmux.new_session(
+            "closable",
+            "bash -c 'exec -a claude bash -c \"read dummy\"'",
+        );
+        let store = StateStore::new(tmux.tmpdir().join("runtime-state"));
+        store
+            .write(&HookState {
+                pane: pane.clone(),
+                agent: Some(AgentKind::Claude),
+                status: AgentStatus::Idle,
+                updated_at: 200,
+                message: None,
+                conversation_id: None,
+                first_prompt: None,
+            })
+            .unwrap();
+        let state_file = store.path_for_pane(&pane).unwrap();
+        assert!(state_file.exists());
+
+        let mut controller = TuiController::new(
+            tmux.client(),
+            store,
+            tmux.tmpdir().join("missing-claude-sessions"),
+        );
+
+        let mut discovered = false;
+        for _ in 0..80 {
+            controller.refresh_all();
+            if controller
+                .state
+                .selected_agent()
+                .is_some_and(|a| a.pane_id == pane)
+            {
+                discovered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(discovered, "expected closable fake claude pane to appear");
+
+        // Pressing `x` then `n` cancels without closing the pane or deleting hook state.
+        assert_eq!(
+            controller.handle_key(key(KeyCode::Char('x'))),
+            LoopControl::Continue
+        );
+        assert_eq!(controller.state.mode(), InputMode::ConfirmKill);
+        assert_eq!(
+            controller.handle_key(key(KeyCode::Char('n'))),
+            LoopControl::Continue
+        );
+        assert_eq!(controller.state.mode(), InputMode::Normal);
+        assert!(state_file.exists());
+        assert_eq!(controller.state.agents().len(), 1);
+
+        // Pressing `x` then `y` closes the pane, removes its hook state, and refreshes.
+        controller.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(
+            controller.handle_key(key(KeyCode::Char('y'))),
+            LoopControl::Continue
+        );
+        assert_eq!(controller.state.mode(), InputMode::Normal);
+        assert!(
+            matches!(
+                controller.state.notice(),
+                Some(StatusNotice::Info(msg)) if msg.starts_with("Closed closable:0")
+            ),
+            "unexpected close notice: {:?}",
+            controller.state.notice()
+        );
+        assert!(
+            !state_file.exists(),
+            "expected hook state file to be removed"
+        );
+        assert!(controller.state.agents().is_empty());
     }
 }

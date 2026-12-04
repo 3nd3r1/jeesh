@@ -297,6 +297,18 @@ impl TmuxClient {
         Ok(args)
     }
 
+    /// Build the argument vector for `tmux kill-pane -t <pane_id>`.
+    pub fn kill_pane_args(&self, pane_id: &str) -> Result<Vec<String>> {
+        validate_pane_id(pane_id)?;
+        let mut args = self.socket_prefix();
+        args.extend([
+            "kill-pane".to_string(),
+            "-t".to_string(),
+            pane_id.to_string(),
+        ]);
+        Ok(args)
+    }
+
     /// Build the argument vector for `tmux list-sessions -F <LIST_SESSIONS_FORMAT>`.
     #[must_use]
     pub fn list_sessions_args(&self) -> Vec<String> {
@@ -532,6 +544,12 @@ impl TmuxClient {
     /// Switch the active tmux client directly to `pane_id`.
     pub fn jump_to_pane(&self, pane_id: &str) -> Result<()> {
         let args = self.switch_client_args(pane_id)?;
+        self.run_checked(&args)
+    }
+
+    /// Close/kill `pane_id` inside its tmux server.
+    pub fn kill_pane(&self, pane_id: &str) -> Result<()> {
+        let args = self.kill_pane_args(pane_id)?;
         self.run_checked(&args)
     }
 
@@ -790,6 +808,10 @@ mod tests {
             ambient.switch_client_args("%10").unwrap(),
             vec!["switch-client", "-t", "%10"]
         );
+        assert_eq!(
+            ambient.kill_pane_args("%10").unwrap(),
+            vec!["kill-pane", "-t", "%10"]
+        );
 
         let isolated = TmuxClient::for_socket("jeesh-test-9", None);
         assert_eq!(
@@ -814,11 +836,16 @@ mod tests {
             isolated.switch_client_args("%2").unwrap(),
             vec!["-L", "jeesh-test-9", "switch-client", "-t", "%2"]
         );
+        assert_eq!(
+            isolated.kill_pane_args("%2").unwrap(),
+            vec!["-L", "jeesh-test-9", "kill-pane", "-t", "%2"]
+        );
 
         assert!(ambient.send_keys_args("%10", "").is_err());
         assert!(ambient.send_keys_args("%10", "two words").is_err());
         assert!(ambient.paste_buffer_args("bad").is_err());
         assert!(ambient.switch_client_args("bad").is_err());
+        assert!(ambient.kill_pane_args("bad").is_err());
     }
 
     #[test]

@@ -57,6 +57,7 @@ fn run(command: Command) -> Result<(), Error> {
         Command::List { json } => run_list(json),
         Command::Capture { pane } => run_capture(&pane),
         Command::Send { pane, key, message } => run_send(&pane, key.as_deref(), message.as_deref()),
+        Command::Kill { pane } => run_kill(&pane),
         Command::Tui => tui::run_tui(),
     }
 }
@@ -71,6 +72,12 @@ fn run_init(dry_run: bool, notify: bool) -> Result<(), Error> {
 fn run_capture(pane: &str) -> Result<(), Error> {
     let output = TmuxClient::ambient().capture_pane(pane)?;
     print!("{output}");
+    Ok(())
+}
+
+fn run_kill(pane: &str) -> Result<(), Error> {
+    TmuxClient::ambient().kill_pane(pane)?;
+    StateStore::default_runtime().remove(pane)?;
     Ok(())
 }
 

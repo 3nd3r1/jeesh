@@ -9,10 +9,12 @@ use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
 
-use super::state::{AppState, InputMode, ListRow, SortMode, SpawnPickerState, StatusNotice};
+use super::state::{
+    AppState, ConfirmKillState, InputMode, ListRow, SortMode, SpawnPickerState, StatusNotice,
+};
 
 const NORMAL_HINTS: &[(&str, &str)] = &[
     ("j/k", "select"),
@@ -24,6 +26,7 @@ const NORMAL_HINTS: &[(&str, &str)] = &[
     ("C-u/d", "scroll"),
     ("Tab", "full"),
     ("N", "new"),
+    ("x", "close"),
     ("o", "jump"),
     ("q", "quit"),
 ];
@@ -36,6 +39,8 @@ const SPAWN_HINTS: &[(&str, &str)] = &[
     ("Enter", "spawn"),
     ("Esc", "cancel"),
 ];
+
+const CONFIRM_KILL_HINTS: &[(&str, &str)] = &[("y/Enter", "close pane"), ("n/Esc", "cancel")];
 
 /// Concise human-readable agent label for prompt headers and status notices.
 #[must_use]
@@ -91,6 +96,8 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
 
     if let Some(picker) = state.spawn_picker() {
         render_spawn_modal(frame, frame.area(), picker);
+    } else if let Some(confirm) = state.confirm_kill() {
+        render_confirm_kill_modal(frame, frame.area(), confirm);
     }
 }
 
@@ -578,6 +585,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             }
             InputMode::Prompt => format_hint_bar(PROMPT_HINTS),
             InputMode::Spawn => format_hint_bar(SPAWN_HINTS),
+            InputMode::ConfirmKill => format_hint_bar(CONFIRM_KILL_HINTS),
         },
     };
     frame.render_widget(Paragraph::new(line), area);
@@ -701,6 +709,81 @@ fn render_spawn_modal(frame: &mut Frame<'_>, full_area: Rect, picker: &SpawnPick
     let mut list_state = ListState::default();
     list_state.select(Some(picker.selected_session));
     frame.render_stateful_widget(List::new(items), chunks[2], &mut list_state);
+}
+
+fn render_confirm_kill_modal(frame: &mut Frame<'_>, full_area: Rect, confirm: &ConfirmKillState) {
+    let target = format!("{}:{}", confirm.tmux_session, confirm.window_index);
+    let title = confirm.display_name.trim();
+    let desc = if !title.is_empty() && !title.eq_ignore_ascii_case(confirm.agent.as_str()) {
+        format!(
+            "Close {} in {} ({}) [{}]?",
+            confirm.agent.as_str(),
+            target,
+            title,
+            confirm.pane_id
+        )
+    } else {
+        format!(
+            "Close {} in {} [{}]?",
+            confirm.agent.as_str(),
+            target,
+            confirm.pane_id
+        )
+    };
+
+    let modal_width = full_area.width.clamp(32, 60);
+    let inner_width = usize::from(modal_width.saturating_sub(4)).max(1);
+    let desc_lines = desc.chars().count().div_ceil(inner_width).max(1);
+    let desired_height = u16::try_from(desc_lines + 6).unwrap_or(8);
+    let modal_height = desired_height
+        .min(full_area.height.saturating_sub(2))
+        .max(5);
+    let area = centered_rect(full_area, modal_width, modal_height);
+
+    frame.render_widget(Clear, area);
+
+    let padding = if modal_height >= 7 {
+        Padding::new(1, 1, 1, 1)
+    } else {
+        Padding::horizontal(1)
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(padding)
+        .border_style(Style::default().fg(Color::Red))
+        .title(Line::from(Span::styled(
+            " Close Pane ",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )));
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
+
+    let lines = vec![
+        Line::from(Span::raw(desc)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(
+                "y / Enter",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" close pane   ", Style::default().fg(Color::Gray)),
+            Span::styled(
+                "n / Esc",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" cancel", Style::default().fg(Color::Gray)),
+        ]),
+    ];
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -1023,5 +1106,32 @@ mod tests {
         assert!(text.contains("▎ dotfiles"));
         assert!(text.contains("jeesh"));
         assert!(text.contains("j/k session"));
+    }
+
+    #[test]
+    fn confirm_kill_modal_renders_target_pane_and_confirmation_hints() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%12",
+            "jeesh",
+            3,
+            AgentKind::Claude,
+            AgentStatus::Idle,
+            "fix-auth",
+        )]);
+        state.handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+
+        let buf = render_to_buffer(&state, 100, 20);
+        let text = buffer_text(&buf);
+        assert!(text.contains("Close Pane"), "missing modal title:\n{text}");
+        assert!(
+            text.contains("Close claude in jeesh:3 (fix-auth) [%12]?"),
+            "missing target details:\n{text}"
+        );
+        assert!(text.contains("y / Enter"), "missing confirm cue:\n{text}");
+        assert!(text.contains("n / Esc"), "missing cancel cue:\n{text}");
+        assert!(
+            text.contains("y/Enter close pane"),
+            "missing footer hint:\n{text}"
+        );
     }
 }

@@ -113,6 +113,10 @@
       color: var(--text);
       border-color: var(--border);
     }
+    .icon-btn.danger:hover:not(:disabled) {
+      color: var(--danger);
+      border-color: rgba(248, 113, 113, 0.25);
+    }
 
     .sidebar-bar {
       display: flex;
@@ -497,6 +501,27 @@
     }
     .send-btn:hover:not(:disabled) { opacity: 0.88; }
     .send-btn:disabled { opacity: 0.25; cursor: not-allowed; }
+    .danger-btn {
+      background: var(--danger);
+      color: var(--bg);
+      border: none;
+      border-radius: 6px;
+      height: 26px;
+      padding: 0 11px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 100ms ease;
+    }
+    .danger-btn:hover:not(:disabled) { opacity: 0.88; }
+    .danger-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .modal-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+    .modal-desc strong { color: var(--text); font-weight: 600; }
 
     /* Spawn Modal */
     .modal-backdrop {
@@ -570,6 +595,7 @@
           <span id="activeMsg" class="hook-note" style="display:none"></span>
         </div>
         <div class="topbar-right">
+          <button id="closePaneBtn" class="icon-btn danger" type="button" title="Close pane" disabled>Close</button>
           <button id="viewFocusBtn" class="icon-btn active" type="button">Focus</button>
           <button id="viewGridBtn" class="icon-btn" type="button">Grid</button>
         </div>
@@ -634,10 +660,22 @@
     </div>
   </div>
 
+  <div id="killModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="killTitle">
+    <div class="modal">
+      <h3 id="killTitle">Close agent pane</h3>
+      <p id="killDesc" class="modal-desc"></p>
+      <div class="modal-footer">
+        <button id="cancelKillBtn" class="icon-btn" type="button">Cancel</button>
+        <button id="confirmKillBtn" class="danger-btn" type="button">Close pane</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     (() => {
       const state = {
         agents: [],
+        pendingKillPane: null,
         selectedPane: null,
         sortMode: "recent",
         viewMode: "focus",
@@ -678,11 +716,16 @@
         promptInput: $("promptInput"),
         sendBtn: $("sendBtn"),
         openSpawnBtn: $("openSpawnBtn"),
+        closePaneBtn: $("closePaneBtn"),
         spawnModal: $("spawnModal"),
         spawnSession: $("spawnSession"),
         spawnAgent: $("spawnAgent"),
         cancelSpawnBtn: $("cancelSpawnBtn"),
         confirmSpawnBtn: $("confirmSpawnBtn"),
+        killModal: $("killModal"),
+        killDesc: $("killDesc"),
+        cancelKillBtn: $("cancelKillBtn"),
+        confirmKillBtn: $("confirmKillBtn"),
       };
 
       function normalizeUnixSecs(ts) {
@@ -966,6 +1009,7 @@
         els.acceptBtn.disabled = !hasAgent;
         els.rejectBtn.disabled = !hasAgent;
         els.stopBtn.disabled = !hasAgent;
+        els.closePaneBtn.disabled = !hasAgent;
         els.promptInput.disabled = !hasAgent;
         els.sendBtn.disabled = !hasAgent;
 
@@ -1038,9 +1082,16 @@
               <button class="key-btn accept" type="button" data-key="accept" title="Accept">↵</button>
               <button class="key-btn reject" type="button" data-key="reject" title="Reject">Esc</button>
               <button class="key-btn stop" type="button" data-key="interrupt" title="Stop">^C</button>
+              <button class="key-btn stop" type="button" data-action="kill" title="Close pane">×</button>
             </div>
           `;
           head.addEventListener("click", (ev) => {
+            const actionBtn = ev.target.closest("button[data-action]");
+            if (actionBtn && actionBtn.dataset.action === "kill") {
+              ev.stopPropagation();
+              openKillModal(agent);
+              return;
+            }
             const btn = ev.target.closest("button[data-key]");
             if (btn) {
               ev.stopPropagation();
@@ -1254,6 +1305,53 @@
         }
       }
 
+      function openKillModal(agent) {
+        if (!agent) return;
+        clearError();
+        state.pendingKillPane = agent.pane_id;
+        const target = `${agent.tmux_session}:${agent.window_index}`;
+        const title = displayTitle(agent);
+        const label = title && title.toLowerCase() !== agent.agent.toLowerCase()
+          ? `${agent.agent} in ${target} (${title})`
+          : `${agent.agent} in ${target}`;
+        els.killDesc.innerHTML = `Close <strong>${escapeHtml(label)}</strong> [${escapeHtml(agent.pane_id)}]? This kills the tmux pane.`;
+        els.killModal.classList.add("show");
+      }
+
+      function closeKillModal() {
+        state.pendingKillPane = null;
+        els.killModal.classList.remove("show");
+      }
+
+      async function confirmKill() {
+        const paneId = state.pendingKillPane;
+        if (!paneId) return;
+        els.confirmKillBtn.disabled = true;
+        clearError();
+        try {
+          const res = await fetch(`/api/panes/${encodeURIComponent(paneId)}/kill`, {
+            method: "POST",
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showError(data.error || `Close failed (${res.status})`);
+          } else {
+            closeKillModal();
+            state.previews.delete(paneId);
+            applyAgents(state.agents.filter((a) => a.pane_id !== paneId));
+            const agentsRes = await fetch("/api/agents").catch(() => null);
+            if (agentsRes && agentsRes.ok) {
+              applyAgents(await agentsRes.json());
+            }
+            if (state.selectedPane) fetchCaptureNow(state.selectedPane);
+          }
+        } catch (err) {
+          showError(`Network error: ${err.message}`);
+        } finally {
+          els.confirmKillBtn.disabled = false;
+        }
+      }
+
       function autoResizeTextarea() {
         els.promptInput.style.height = "auto";
         els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 140) + "px";
@@ -1330,10 +1428,21 @@
       });
 
       els.openSpawnBtn.addEventListener("click", openSpawnModal);
+      els.closePaneBtn.addEventListener("click", () => openKillModal(selectedAgent()));
       els.cancelSpawnBtn.addEventListener("click", () => els.spawnModal.classList.remove("show"));
       els.confirmSpawnBtn.addEventListener("click", confirmSpawn);
       els.spawnModal.addEventListener("click", (ev) => {
         if (ev.target === els.spawnModal) els.spawnModal.classList.remove("show");
+      });
+      els.cancelKillBtn.addEventListener("click", closeKillModal);
+      els.confirmKillBtn.addEventListener("click", confirmKill);
+      els.killModal.addEventListener("click", (ev) => {
+        if (ev.target === els.killModal) closeKillModal();
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Escape") return;
+        if (els.killModal.classList.contains("show")) closeKillModal();
+        else if (els.spawnModal.classList.contains("show")) els.spawnModal.classList.remove("show");
       });
 
       // Refresh relative timestamps every 30s.

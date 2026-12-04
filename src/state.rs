@@ -198,6 +198,16 @@ impl StateStore {
         Ok(states)
     }
 
+    /// Remove the hook state file for `pane_id`, returning `true` if a file was removed.
+    pub fn remove(&self, pane_id: &str) -> Result<bool> {
+        let path = self.path_for_pane(pane_id)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(Error::Io(err)),
+        }
+    }
+
     /// Remove `<pane_id>.json` files whose pane ID is not in `live_panes`.
     ///
     /// Leaves active pane files and unrelated files in the directory untouched.
@@ -343,6 +353,30 @@ mod tests {
         let store = temp_store("missing");
         assert!(store.read_all().unwrap().is_empty());
         assert!(store.prune_stale(&HashSet::new()).unwrap().is_empty());
+        assert!(!store.remove("%1").unwrap());
+    }
+
+    #[test]
+    fn removes_single_pane_state_and_validates_id() {
+        let store = temp_store("remove");
+        store
+            .write(&HookState {
+                pane: "%42".to_string(),
+                agent: Some(AgentKind::Claude),
+                status: AgentStatus::Idle,
+                updated_at: 100,
+                message: None,
+                conversation_id: None,
+                first_prompt: None,
+            })
+            .unwrap();
+
+        assert!(store.remove("%42").unwrap());
+        assert!(!store.remove("%42").unwrap());
+        assert_eq!(store.read("%42").unwrap(), None);
+        assert!(store.remove("bad-pane").is_err());
+
+        let _ = fs::remove_dir_all(store.dir());
     }
 
     #[test]

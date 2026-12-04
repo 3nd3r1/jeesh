@@ -441,7 +441,8 @@ fn dispatch_pane_route(req: &HttpRequest, path: &str, ctx: &WebContext) -> HttpR
             }
         }
         ("POST", "send") => handle_post_send(&pane_id, &req.body, ctx),
-        (_, "capture" | "send") => {
+        ("POST", "kill") => handle_post_kill(&pane_id, ctx),
+        (_, "capture" | "send" | "kill") => {
             HttpResponse::json_error(405, format!("method {} not allowed", req.method))
         }
         _ => HttpResponse::json_error(404, format!("not found: {path}")),
@@ -498,6 +499,16 @@ fn handle_post_send(pane_id: &str, body: &[u8], ctx: &WebContext) -> HttpRespons
             Ok(()) => HttpResponse::json(200, &json!({ "ok": true })),
             Err(err) => error_to_response(err),
         },
+    }
+}
+
+fn handle_post_kill(pane_id: &str, ctx: &WebContext) -> HttpResponse {
+    match ctx.tmux.kill_pane(pane_id) {
+        Ok(()) => {
+            let _ = ctx.state_store.remove(pane_id);
+            HttpResponse::json(200, &json!({ "ok": true }))
+        }
+        Err(err) => error_to_response(err),
     }
 }
 
@@ -749,6 +760,22 @@ mod tests {
             body: br#"{"session":"main","agent":"bogus"}"#.to_vec(),
         };
         assert_eq!(dispatch_request(&bad_spawn, &ctx).status, 400);
+
+        let bad_kill_method = HttpRequest {
+            method: "GET".to_string(),
+            path: "/api/panes/%251/kill".to_string(),
+            query: HashMap::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(dispatch_request(&bad_kill_method, &ctx).status, 405);
+
+        let bad_kill_pane = HttpRequest {
+            method: "POST".to_string(),
+            path: "/api/panes/not-a-pane/kill".to_string(),
+            query: HashMap::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(dispatch_request(&bad_kill_pane, &ctx).status, 400);
     }
 
     #[test]
