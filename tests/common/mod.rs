@@ -84,6 +84,25 @@ impl TestTmux {
         .to_string()
     }
 
+    /// Create a detached session starting in `dir` running `cmd` and return its pane ID.
+    pub fn new_session_in(&self, name: &str, dir: &Path, cmd: &str) -> String {
+        let dir_str = dir.to_str().expect("valid UTF-8 directory path");
+        self.run(&[
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-c",
+            dir_str,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            cmd,
+        ])
+        .trim()
+        .to_string()
+    }
+
     /// Create a detached window inside `session` running `cmd` and return its pane ID.
     pub fn new_window(&self, session: &str, cmd: &str) -> String {
         self.run(&[
@@ -91,6 +110,25 @@ impl TestTmux {
             "-d",
             "-t",
             session,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            cmd,
+        ])
+        .trim()
+        .to_string()
+    }
+
+    /// Create a detached window inside `session` starting in `dir` running `cmd`.
+    pub fn new_window_in(&self, session: &str, dir: &Path, cmd: &str) -> String {
+        let dir_str = dir.to_str().expect("valid UTF-8 directory path");
+        self.run(&[
+            "new-window",
+            "-d",
+            "-t",
+            session,
+            "-c",
+            dir_str,
             "-P",
             "-F",
             "#{pane_id}",

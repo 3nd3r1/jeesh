@@ -370,6 +370,24 @@ mod tests {
             .to_string()
         }
 
+        fn new_session_in(&self, name: &str, dir: &Path, cmd: &str) -> String {
+            let dir_str = dir.to_str().unwrap();
+            self.run(&[
+                "new-session",
+                "-d",
+                "-s",
+                name,
+                "-c",
+                dir_str,
+                "-P",
+                "-F",
+                "#{pane_id}",
+                cmd,
+            ])
+            .trim()
+            .to_string()
+        }
+
         fn client(&self) -> TmuxClient {
             TmuxClient::for_socket(&self.socket, Some(self.tmpdir.clone()))
         }
@@ -607,7 +625,12 @@ mod tests {
         use crate::tui::state::InputMode;
 
         let tmux = IsolatedTmux::start();
-        tmux.new_session("work", "sleep 300");
+        let work_dir = tmux.tmpdir().join("work-project");
+        fs::create_dir_all(&work_dir).unwrap();
+        let canonical_work = fs::canonicalize(&work_dir).unwrap();
+        let caller_cwd = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_ne!(canonical_work, caller_cwd);
+        tmux.new_session_in("work", &canonical_work, "sleep 300");
 
         let store = StateStore::new(tmux.tmpdir().join("runtime-state"));
         let mut controller = TuiController::new(
@@ -646,11 +669,11 @@ mod tests {
         let mut spawned_selected = false;
         for _ in 0..80 {
             controller.refresh_all();
-            if controller
-                .state
-                .selected_agent()
-                .is_some_and(|a| a.tmux_session == "work" && a.agent == AgentKind::Agy)
-            {
+            if controller.state.selected_agent().is_some_and(|a| {
+                a.tmux_session == "work"
+                    && a.agent == AgentKind::Agy
+                    && fs::canonicalize(&a.cwd).ok().as_deref() == Some(canonical_work.as_path())
+            }) {
                 spawned_selected = true;
                 break;
             }
@@ -658,7 +681,8 @@ mod tests {
         }
         assert!(
             spawned_selected,
-            "expected spawned agy window in 'work' to be discovered and selected; agents={:?}",
+            "expected spawned agy window in 'work' ({}) to be discovered and selected; agents={:?}",
+            canonical_work.display(),
             controller.state.agents()
         );
     }

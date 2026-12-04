@@ -4,7 +4,7 @@
 //! `tmux list-panes -a` and never mutates global tmux options or hooks.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::agent::{AgentKind, PaneInfo};
@@ -309,8 +309,14 @@ impl TmuxClient {
         args
     }
 
-    /// Build the argument vector for `tmux new-window -d -t <session> -P -F #{pane_id} <command>`.
-    pub fn new_window_args(&self, session: &str, command: &str) -> Result<Vec<String>> {
+    /// Build the argument vector for
+    /// `tmux new-window -d -t <session> [-c <cwd>] -P -F #{pane_id} <command>`.
+    pub fn new_window_args(
+        &self,
+        session: &str,
+        command: &str,
+        cwd: Option<&str>,
+    ) -> Result<Vec<String>> {
         validate_session_name(session)?;
         if command.trim().is_empty() {
             return Err(Error::Parse("window command cannot be empty".to_string()));
@@ -321,12 +327,32 @@ impl TmuxClient {
             "-d".to_string(),
             "-t".to_string(),
             session.to_string(),
+        ]);
+        if let Some(dir) = cwd.filter(|path| !path.trim().is_empty()) {
+            args.extend(["-c".to_string(), dir.to_string()]);
+        }
+        args.extend([
             "-P".to_string(),
             "-F".to_string(),
             "#{pane_id}".to_string(),
             command.to_string(),
         ]);
         Ok(args)
+    }
+
+    /// Resolve a valid working directory for `session`.
+    ///
+    /// Prefers the target session's `#{session_path}` when it exists on disk, falling
+    /// back to an existing pane's `#{pane_current_path}` in that session. Returns `None`
+    /// when no valid directory is available so spawning degrades gracefully.
+    #[must_use]
+    pub fn resolve_session_dir(&self, session: &str) -> Option<String> {
+        let sessions = self.list_sessions().ok().unwrap_or_default();
+        if let Some(dir) = select_session_dir(session, &sessions, &[], Path::is_dir) {
+            return Some(dir);
+        }
+        let panes = self.list_panes().ok().unwrap_or_default();
+        select_session_dir(session, &sessions, &panes, Path::is_dir)
     }
 
     /// Query all existing tmux sessions sorted deterministically by name.
@@ -346,9 +372,15 @@ impl TmuxClient {
         parse_list_sessions_output(&stdout)
     }
 
-    /// Spawn a new detached window running `command` in `session` and return its `%pane_id`.
-    pub fn spawn_window(&self, session: &str, command: &str) -> Result<String> {
-        let args = self.new_window_args(session, command)?;
+    /// Spawn a new detached window running `command` in `session`, optionally
+    /// starting in `cwd`, and return its `%pane_id`.
+    pub fn spawn_window_in(
+        &self,
+        session: &str,
+        command: &str,
+        cwd: Option<&str>,
+    ) -> Result<String> {
+        let args = self.new_window_args(session, command, cwd)?;
         let output = self.command(&args).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -357,6 +389,17 @@ impl TmuxClient {
         let pane_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
         validate_pane_id(&pane_id)?;
         Ok(pane_id)
+    }
+
+    /// Spawn a new detached window running `command` in `session`, starting in the
+    /// target session's directory when available, and return its `%pane_id`.
+    pub fn spawn_window(&self, session: &str, command: &str) -> Result<String> {
+        validate_session_name(session)?;
+        if command.trim().is_empty() {
+            return Err(Error::Parse("window command cannot be empty".to_string()));
+        }
+        let cwd = self.resolve_session_dir(session);
+        self.spawn_window_in(session, command, cwd.as_deref())
     }
 
     /// Spawn a new `claude` or `agy` window inside an existing tmux session.
@@ -620,6 +663,35 @@ pub fn parse_pane_line(line: &str) -> Result<PaneInfo> {
     })
 }
 
+/// Pick a valid working directory for `session` from discovered tmux sessions and panes.
+///
+/// Prefers the exact-matching session's `#{session_path}` when `is_dir` accepts it, then
+/// falls back to the most recently active pane's `#{pane_current_path}` in `session`.
+fn select_session_dir<F>(
+    session: &str,
+    sessions: &[SessionInfo],
+    panes: &[PaneInfo],
+    is_dir: F,
+) -> Option<String>
+where
+    F: Fn(&Path) -> bool,
+{
+    let valid = |path: &str| !path.trim().is_empty() && is_dir(Path::new(path));
+
+    if let Some(info) = sessions.iter().find(|s| s.name == session)
+        && valid(&info.path)
+    {
+        return Some(info.path.clone());
+    }
+
+    panes
+        .iter()
+        .enumerate()
+        .filter(|(_, pane)| pane.session_name == session && valid(&pane.cwd))
+        .max_by_key(|(idx, pane)| (pane.window_activity.unwrap_or(0), std::cmp::Reverse(*idx)))
+        .map(|(_, pane)| pane.cwd.clone())
+}
+
 /// Detect tmux stderr messages that simply mean no server is running on the socket.
 #[must_use]
 pub fn is_no_server_error(stderr: &str) -> bool {
@@ -838,7 +910,40 @@ mod tests {
             vec!["list-sessions", "-F", LIST_SESSIONS_FORMAT]
         );
         assert_eq!(
-            ambient.new_window_args("jeesh", "claude").unwrap(),
+            ambient.new_window_args("jeesh", "claude", None).unwrap(),
+            vec![
+                "new-window",
+                "-d",
+                "-t",
+                "jeesh",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "claude"
+            ]
+        );
+        assert_eq!(
+            ambient
+                .new_window_args("jeesh", "claude", Some("/home/ender/my project"))
+                .unwrap(),
+            vec![
+                "new-window",
+                "-d",
+                "-t",
+                "jeesh",
+                "-c",
+                "/home/ender/my project",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "claude"
+            ]
+        );
+        // Empty/whitespace-only cwd is ignored gracefully.
+        assert_eq!(
+            ambient
+                .new_window_args("jeesh", "claude", Some("   "))
+                .unwrap(),
             vec![
                 "new-window",
                 "-d",
@@ -853,7 +958,9 @@ mod tests {
 
         let isolated = TmuxClient::for_socket("jeesh-test", None);
         assert_eq!(
-            isolated.new_window_args("work", "agy").unwrap(),
+            isolated
+                .new_window_args("work", "agy", Some("/srv/work"))
+                .unwrap(),
             vec![
                 "-L",
                 "jeesh-test",
@@ -861,6 +968,8 @@ mod tests {
                 "-d",
                 "-t",
                 "work",
+                "-c",
+                "/srv/work",
                 "-P",
                 "-F",
                 "#{pane_id}",
@@ -868,11 +977,103 @@ mod tests {
             ]
         );
 
-        assert!(ambient.new_window_args("", "claude").is_err());
-        assert!(ambient.new_window_args("bad:name", "claude").is_err());
-        assert!(ambient.new_window_args("bad.name", "claude").is_err());
-        assert!(ambient.new_window_args("-flag", "claude").is_err());
-        assert!(ambient.new_window_args("jeesh", "   ").is_err());
+        assert!(ambient.new_window_args("", "claude", None).is_err());
+        assert!(ambient.new_window_args("bad:name", "claude", None).is_err());
+        assert!(ambient.new_window_args("bad.name", "claude", None).is_err());
+        assert!(ambient.new_window_args("-flag", "claude", None).is_err());
+        assert!(ambient.new_window_args("jeesh", "   ", None).is_err());
+    }
+
+    #[test]
+    fn selects_session_dir_from_session_path_with_pane_fallback() {
+        let pane = |session: &str, cwd: &str, activity: Option<u64>| PaneInfo {
+            pane_id: "%1".to_string(),
+            session_name: session.to_string(),
+            window_index: 0,
+            window_name: "zsh".to_string(),
+            command: "zsh".to_string(),
+            cwd: cwd.to_string(),
+            title: String::new(),
+            pid: 1,
+            window_activity: activity,
+            alternate_screen: false,
+            agent: None,
+        };
+
+        let sessions = vec![
+            SessionInfo {
+                name: "jeesh".to_string(),
+                path: "/home/ender/coding/jeesh".to_string(),
+            },
+            SessionInfo {
+                name: "jeesh-api".to_string(),
+                path: "/home/ender/coding/jeesh-api".to_string(),
+            },
+            SessionInfo {
+                name: "stale".to_string(),
+                path: "/deleted/dir".to_string(),
+            },
+            SessionInfo {
+                name: "empty".to_string(),
+                path: String::new(),
+            },
+        ];
+
+        let panes = vec![
+            pane("jeesh", "/tmp/other", Some(999)),
+            pane("stale", "/home/ender/older", Some(100)),
+            pane("stale", "/home/ender/newer", Some(200)),
+            pane("stale", "/missing/pane", Some(300)),
+            pane("empty", "/home/ender/first", None),
+            pane("empty", "/home/ender/second", None),
+        ];
+
+        let is_dir = |p: &Path| {
+            matches!(
+                p.to_str(),
+                Some(
+                    "/home/ender/coding/jeesh"
+                        | "/home/ender/coding/jeesh-api"
+                        | "/tmp/other"
+                        | "/home/ender/older"
+                        | "/home/ender/newer"
+                        | "/home/ender/first"
+                        | "/home/ender/second"
+                )
+            )
+        };
+
+        // Prefers exact-matching valid #{session_path} over pane cwd.
+        assert_eq!(
+            select_session_dir("jeesh", &sessions, &panes, is_dir).as_deref(),
+            Some("/home/ender/coding/jeesh")
+        );
+        assert_eq!(
+            select_session_dir("jeesh-api", &sessions, &panes, is_dir).as_deref(),
+            Some("/home/ender/coding/jeesh-api")
+        );
+
+        // Falls back to most recently active valid pane cwd when #{session_path} is missing.
+        assert_eq!(
+            select_session_dir("stale", &sessions, &panes, is_dir).as_deref(),
+            Some("/home/ender/newer")
+        );
+
+        // Deterministic earliest pane tie-breaker when activity is equal/absent.
+        assert_eq!(
+            select_session_dir("empty", &sessions, &panes, is_dir).as_deref(),
+            Some("/home/ender/first")
+        );
+
+        // Returns None gracefully when no valid directory exists for the session.
+        assert_eq!(
+            select_session_dir("unknown", &sessions, &panes, is_dir),
+            None
+        );
+        assert_eq!(
+            select_session_dir("stale", &sessions, &panes, |_| false),
+            None
+        );
     }
 
     #[test]

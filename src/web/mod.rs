@@ -47,6 +47,8 @@ pub struct WebContext {
     pub state_store: StateStore,
     pub claude_sessions_dir: PathBuf,
     pub preview_lines: usize,
+    #[cfg(test)]
+    spawn_cmd: Option<fn(AgentKind) -> String>,
 }
 
 impl WebContext {
@@ -63,6 +65,8 @@ impl WebContext {
             state_store: StateStore::default_runtime(),
             claude_sessions_dir: default_sessions_dir(),
             preview_lines: config.preview_lines,
+            #[cfg(test)]
+            spawn_cmd: None,
         }
     }
 
@@ -73,6 +77,8 @@ impl WebContext {
             state_store,
             claude_sessions_dir,
             preview_lines: DEFAULT_PREVIEW_LINES,
+            #[cfg(test)]
+            spawn_cmd: None,
         }
     }
 }
@@ -517,6 +523,15 @@ fn handle_post_spawn(body: &[u8], ctx: &WebContext) -> HttpResponse {
         );
     };
 
+    #[cfg(test)]
+    if let Some(builder) = ctx.spawn_cmd {
+        let cmd = builder(agent);
+        return match ctx.tmux.spawn_window(&payload.session, &cmd) {
+            Ok(pane_id) => HttpResponse::json(201, &json!({ "pane_id": pane_id })),
+            Err(err) => error_to_response(err),
+        };
+    }
+
     match ctx.tmux.spawn_agent_window(&payload.session, agent) {
         Ok(pane_id) => HttpResponse::json(201, &json!({ "pane_id": pane_id })),
         Err(err) => error_to_response(err),
@@ -734,5 +749,111 @@ mod tests {
             body: br#"{"session":"main","agent":"bogus"}"#.to_vec(),
         };
         assert_eq!(dispatch_request(&bad_spawn, &ctx).status, 400);
+    }
+
+    #[test]
+    fn post_spawn_launches_window_in_target_session_directory() {
+        use std::fs;
+        use std::process::Command;
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let socket = format!("jeesh-web-spawn-{pid}-{id}");
+        let tmpdir = std::env::temp_dir().join(format!("jws-{pid}-{id}"));
+        let target_dir = tmpdir.join("web-project");
+        fs::create_dir_all(&target_dir).unwrap();
+        let canonical_target = fs::canonicalize(&target_dir).unwrap();
+        let caller_cwd = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_ne!(canonical_target, caller_cwd);
+
+        struct Guard {
+            socket: String,
+            tmpdir: PathBuf,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = Command::new("tmux")
+                    .env_remove("TMUX")
+                    .env_remove("TMUX_PANE")
+                    .env("TMUX_TMPDIR", &self.tmpdir)
+                    .args(["-L", &self.socket, "kill-server"])
+                    .output();
+                let _ = fs::remove_dir_all(&self.tmpdir);
+            }
+        }
+        let _guard = Guard {
+            socket: socket.clone(),
+            tmpdir: tmpdir.clone(),
+        };
+
+        let status = Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("TMUX_TMPDIR", &tmpdir)
+            .args([
+                "-L",
+                &socket,
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                "webproj",
+                "-c",
+                canonical_target.to_str().unwrap(),
+                "sleep 300",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let client = TmuxClient::for_socket(&socket, Some(tmpdir.clone()));
+        let mut ctx = WebContext::new(
+            client.clone(),
+            StateStore::new(tmpdir.join("state")),
+            tmpdir.join("claude"),
+        );
+        ctx.spawn_cmd = Some(|agent| {
+            format!(
+                "bash -c 'exec -a {} bash -c \"read dummy\"'",
+                agent.as_str()
+            )
+        });
+
+        let req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/api/spawn".to_string(),
+            query: HashMap::new(),
+            body: br#"{"session":"webproj","agent":"agy"}"#.to_vec(),
+        };
+        let resp = dispatch_request(&req, &ctx);
+        assert_eq!(resp.status, 201);
+        let parsed: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+        let pane_id = parsed["pane_id"].as_str().unwrap();
+        assert!(pane_id.starts_with('%'));
+
+        let mut matched = false;
+        for _ in 0..80 {
+            if let Ok(panes) = client.list_panes()
+                && panes.iter().any(|p| {
+                    p.pane_id == pane_id
+                        && p.session_name == "webproj"
+                        && p.agent == Some(AgentKind::Agy)
+                        && fs::canonicalize(&p.cwd).ok().as_deref()
+                            == Some(canonical_target.as_path())
+                })
+            {
+                matched = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            matched,
+            "expected web spawn pane {pane_id} in webproj to start in {}",
+            canonical_target.display()
+        );
     }
 }
