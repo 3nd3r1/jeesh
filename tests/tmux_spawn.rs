@@ -108,6 +108,25 @@ fn spawn_falls_back_to_pane_cwd_and_degrades_gracefully_when_dirs_missing() {
     tmux.new_window_in("stale", &canonical_fallback, "sleep 300");
     fs::remove_dir(&stale_root).unwrap();
 
+    // Wait for tmux to observe the fallback pane's updated cwd before spawning.
+    let mut fallback_ready = false;
+    for _ in 0..80 {
+        let panes = client.list_panes().unwrap();
+        if panes.iter().any(|p| {
+            p.session_name == "stale"
+                && fs::canonicalize(&p.cwd).ok().as_deref() == Some(canonical_fallback.as_path())
+        }) {
+            fallback_ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        fallback_ready,
+        "timed out waiting for fallback pane cwd to become {}",
+        canonical_fallback.display()
+    );
+
     let fallback_pwd_file = tmux.tmpdir().join("fallback-pwd.txt");
     client
         .spawn_window(
