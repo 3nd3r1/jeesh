@@ -498,13 +498,29 @@ mod tests {
             })
             .unwrap();
 
+        // Wait until both fake panes have exec'd into `claude` and `agy` before the
+        // controller's first poll, so initial selection doesn't race on startup order.
+        let probe = tmux.client();
+        let mut both_live = false;
+        for _ in 0..80 {
+            let panes = probe.list_agent_panes().unwrap();
+            if panes.iter().any(|p| p.pane_id == claude_pane)
+                && panes.iter().any(|p| p.pane_id == agy_pane)
+            {
+                both_live = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(both_live, "expected both fake agent panes to start");
+
         let mut controller = TuiController::new(
             tmux.client(),
             store,
             tmux.tmpdir().join("missing-claude-sessions"),
         );
 
-        // Wait until both fake agents are running with argv[0] = claude / agy and ready banners.
+        // Wait until the selected waiting claude pane prints its ANSI banner.
         let mut discovered = false;
         for _ in 0..80 {
             controller.refresh_all();
