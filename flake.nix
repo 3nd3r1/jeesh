@@ -65,6 +65,7 @@
 
             meta = {
               description = cargoToml.package.description;
+              homepage = cargoToml.package.homepage;
               license = pkgs.lib.licenses.mit;
               mainProgram = "jeesh";
             };

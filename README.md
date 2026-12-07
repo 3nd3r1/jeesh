@@ -6,7 +6,9 @@
   </picture>
 </p>
 
-<p align="center">A tmux-native console for viewing, prompting, approving, and spawning running Claude Code and Antigravity CLI (<code>agy</code>) instances from one popup.</p>
+# jeesh
+
+A tmux-native multi-agent console (popup TUI and local Web UI) for managing multiple Claude Code and Antigravity CLI (`agy`) sessions from one place. View live ANSI output, send prompts, approve or interrupt tool calls, and spawn new agent windows without replacing tmux or nesting PTYs.
 
 ## Demo
 

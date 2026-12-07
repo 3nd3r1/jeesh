@@ -3,7 +3,25 @@ name = "jeesh"
 version = "0.3.8"
 edition = "2024"
 license = "MIT"
-description = "A tmux-native console for viewing, prompting, and approving running Claude Code and Antigravity CLI instances"
+description = "Tmux-native multi-agent TUI and Web UI for Claude Code and Antigravity CLI"
+repository = "https://github.com/3nd3r1/jeesh"
+homepage = "https://github.com/3nd3r1/jeesh"
+readme = "README.md"
+keywords = ["tmux", "claude-code", "tui", "ai-agents", "cli"]
+categories = ["command-line-utilities"]
+exclude = [
+  ".envrc",
+  ".github/",
+  "AGENTS.md",
+  "Makefile",
+  "backlog/",
+  "docs/",
+  "flake.lock",
+  "flake.nix",
+  "install.sh",
+  "shell.nix",
+  "tools/",
+]
 
 [lib]
 name = "jeesh"
