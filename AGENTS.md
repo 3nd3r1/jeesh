@@ -39,7 +39,7 @@ A tmux-native console (popup TUI + local Web UI + CLI) for viewing, prompting, a
 ## Releases
 
 - SemVer (pre-1.0): patch (`0.x.Y`) for fixes and routine updates; minor (`0.X.0`) for new features, CLI commands, config options, or UX/default changes.
-- **Automated patch releases**: pushing to `main` with changes under `src/**`, `Cargo.toml`, `Cargo.lock`, `flake.nix`, or `flake.lock` runs `.github/workflows/release.yml`, which bumps the patch version in `Cargo.toml`, refreshes `Cargo.lock`, commits `chore(release): bump version to vX.Y.Z`, tags `vX.Y.Z`, and publishes the 4-target GitHub Release (`checksums.txt` + generated notes). Docs/backlog-only pushes and `chore(release):` commits are ignored.
+- **Automated patch releases**: pushing to `main` with changes under `src/**`, `Cargo.toml`, `Cargo.lock`, `flake.nix`, or `flake.lock` runs `.github/workflows/release.yml`, which bumps the patch version in `Cargo.toml`, refreshes `Cargo.lock`, commits `chore(release): bump version to vX.Y.Z`, tags `vX.Y.Z`, publishes the 4-target GitHub Release (`checksums.txt` + generated notes), and publishes the crate to crates.io via Trusted Publishing (OIDC). Docs/backlog-only pushes and `chore(release):` commits are ignored.
 - **Manual minor/major releases**:
   - Either trigger `.github/workflows/release.yml` via `workflow_dispatch` (`gh workflow run release.yml -f bump=minor`), or:
   1. Run `nix-shell --run "make check"` and confirm a clean working tree.

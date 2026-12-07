@@ -33,10 +33,10 @@ curl -fsSL https://raw.githubusercontent.com/3nd3r1/jeesh/main/install.sh | sh
 jeesh init
 ```
 
-From source with Cargo:
+From crates.io with Cargo:
 
 ```sh
-cargo install --git https://github.com/3nd3r1/jeesh
+cargo install jeesh
 jeesh init
 ```
 
