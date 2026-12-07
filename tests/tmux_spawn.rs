@@ -104,8 +104,9 @@ fn spawn_falls_back_to_pane_cwd_and_degrades_gracefully_when_dirs_missing() {
     fs::create_dir_all(&fallback_dir).unwrap();
     let canonical_fallback = fs::canonicalize(&fallback_dir).unwrap();
 
-    tmux.new_session_in("stale", &stale_root, "sleep 300");
+    let stale_pane = tmux.new_session_in("stale", &stale_root, "sleep 300");
     tmux.new_window_in("stale", &canonical_fallback, "sleep 300");
+    client.kill_pane(&stale_pane).unwrap();
     fs::remove_dir(&stale_root).unwrap();
 
     // Wait for tmux to observe the fallback pane's updated cwd before spawning.
