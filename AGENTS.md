@@ -47,6 +47,7 @@ A tmux-native console (popup TUI + local Web UI + CLI) for viewing, prompting, a
   3. Commit as `chore(release): bump version to vX.Y.Z`.
   4. Create annotated tag: `git tag -a vX.Y.Z -m "vX.Y.Z"`.
   5. Push `main` and tag (`git push origin main vX.Y.Z`).
+- **Ownership**: patch releases happen automatically on code pushes to `main`. Agents do not trigger minor/major releases on their own; when a milestone or user-facing feature set finishes, flag it to the user and offer to run `gh workflow run release.yml -f bump=minor`.
 - To update the locally installed Nix binary, run `nix flake update jeesh` in `~/dotfiles` and rebuild.
 
 <!-- BACKLOG.MD GUIDELINES START -->
