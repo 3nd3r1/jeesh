@@ -11,7 +11,7 @@ use jeesh::hook::{PASSIVE_HOOK_RESPONSE, build_hook_state, merge_with_previous};
 use jeesh::init::{InitOptions, default_home_dir, format_init_report, run_init_in_home};
 use jeesh::notify::{
     NOTIFY_ENV, build_notification, dispatch_notify_send, is_suppressed_by_focus,
-    notify_enabled_with_default, should_notify_transition,
+    notify_enabled_with_default, resolve_notification_title, should_notify_transition,
 };
 use jeesh::state::StateStore;
 use jeesh::tmux::TmuxClient;
@@ -157,7 +157,8 @@ fn run_hook(
     {
         let activity = TmuxClient::ambient().pane_activity(&pane_id).ok();
         if !is_suppressed_by_focus(activity.as_ref()) {
-            let notification = build_notification(&state, activity.as_ref());
+            let title = resolve_notification_title(&state, activity.as_ref());
+            let notification = build_notification(&state, activity.as_ref(), title.as_deref());
             dispatch_notify_send(&notification);
         }
     }

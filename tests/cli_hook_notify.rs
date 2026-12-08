@@ -19,7 +19,7 @@ fn write_fake_bin(bin_dir: &Path, name: &str, log_file: &Path) {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+            "#!/bin/sh\nprintf '===INVOCATION===\\n' >> '{0}'\nfor arg in \"$@\"; do\n  printf 'ARG:%s\\n' \"$arg\" >> '{0}'\ndone\n",
             log_file.display()
         ),
     )
@@ -82,7 +82,9 @@ fn run_hook_with_stdin(
 #[test]
 fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     let tmux = TestTmux::start();
-    let pane = tmux.new_session("alerts", "sleep 300");
+    let project_dir = tmux.tmpdir().join("keyboard");
+    fs::create_dir_all(&project_dir).unwrap();
+    let pane = tmux.new_session_in("alerts", &project_dir, "sleep 300");
     let runtime_dir = tmux.tmpdir().join("runtime");
     let bin_dir = tmux.tmpdir().join("bin");
     let log_file = tmux.tmpdir().join("notify.log");
@@ -94,7 +96,7 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     // 1. Default off (no --notify, no JEESH_NOTIFY): no notification sent.
     let out = run_hook_with_stdin(
         &["hook", "Notification", "--pane", &pane],
-        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#,
         &runtime_dir,
         &path_with_fake,
         Some(&tmux),
@@ -104,7 +106,7 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
     assert!(!log_file.exists());
 
-    // 2. Working -> Waiting with --notify fires once with resolved `alerts:0` target.
+    // 2. Working -> Waiting with --notify fires once with resolved project & clean approval text.
     let out = run_hook_with_stdin(
         &["hook", "PreToolUse", "--pane", &pane, "--notify"],
         r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#,
@@ -118,7 +120,7 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
 
     let out = run_hook_with_stdin(
         &["hook", "Notification", "--pane", &pane, "--notify"],
-        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#,
         &runtime_dir,
         &path_with_fake,
         Some(&tmux),
@@ -130,7 +132,7 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     // 3. Repeated Waiting transition is deduplicated.
     let out = run_hook_with_stdin(
         &["hook", "Notification", "--pane", &pane, "--notify"],
-        r#"{"hook_event_name":"Notification","message":"Approve bash?"}"#,
+        r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#,
         &runtime_dir,
         &path_with_fake,
         Some(&tmux),
@@ -138,10 +140,10 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     );
     assert!(out.status.success());
 
-    // 4. Waiting -> Idle with JEESH_NOTIFY=1 fires idle notification.
+    // 4. Waiting -> Idle with JEESH_NOTIFY=1 fires clean Done notification without boilerplate.
     let out = run_hook_with_stdin(
         &["hook", "Stop", "--pane", &pane],
-        r#"{"hookEventName":"Stop","terminationReason":"completed"}"#,
+        r#"{"hookEventName":"Stop","terminationReason":"completed","lastUserInput":"Fix sidebar sort"}"#,
         &runtime_dir,
         &path_with_fake,
         Some(&tmux),
@@ -150,14 +152,25 @@ fn hook_notify_invokes_notify_send_on_transitions_and_deduplicates() {
     assert!(out.status.success());
 
     let log = fs::read_to_string(&log_file).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
+    let invocations: Vec<&str> = log
+        .split("===INVOCATION===\n")
+        .filter(|s| !s.is_empty())
+        .collect();
     assert_eq!(
-        lines.len(),
+        invocations.len(),
         2,
         "expected exactly 2 notifications (waiting + idle), got:\n{log}"
     );
-    assert!(lines[0].contains("-a jeesh -u normal jeesh: claude waiting alerts:0 — Approve bash?"));
-    assert!(lines[1].contains("-a jeesh -u low jeesh: agy idle alerts:0 — completed"));
+    assert!(
+        invocations[0].contains("ARG:-a\nARG:jeesh\nARG:-u\nARG:normal\nARG:keyboard · Needs approval\nARG:Approve Bash\nclaude · alerts:0"),
+        "unexpected waiting notification:\n{}",
+        invocations[0]
+    );
+    assert!(
+        invocations[1].contains("ARG:-a\nARG:jeesh\nARG:-u\nARG:low\nARG:keyboard · Done\nARG:Fix sidebar sort\nagy · alerts:0"),
+        "unexpected idle notification:\n{}",
+        invocations[1]
+    );
 }
 
 #[test]
@@ -216,8 +229,8 @@ fn hook_notify_falls_back_to_gdbus_when_notify_send_missing() {
     let log = fs::read_to_string(&log_file).unwrap();
     assert!(
         log.contains("org.freedesktop.Notifications.Notify")
-            && log.contains("jeesh: claude waiting")
-            && log.contains("Approve edit?"),
+            && log.contains("\"claude · Needs approval\"")
+            && log.contains("\"Approve edit?\\n%88\""),
         "unexpected gdbus log: {log:?}"
     );
 

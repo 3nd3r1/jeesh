@@ -123,7 +123,7 @@ pub fn clean_pane_title(raw: &str, agent: AgentKind, hostname: Option<&str>) -> 
     Some(cleaned.to_string())
 }
 
-fn local_hostname() -> Option<&'static str> {
+pub fn local_hostname() -> Option<&'static str> {
     static HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
     HOSTNAME
         .get_or_init(|| {

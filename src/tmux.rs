@@ -108,13 +108,19 @@ pub const LIST_PANES_FORMAT: &str = concat!(
 pub const LIST_SESSIONS_FORMAT: &str = "#{session_name}::jeesh::#{session_path}";
 
 /// Format string passed to `tmux display-message -p -t <pane_id>` to inspect whether
-/// a pane is currently focused by an attached tmux client and resolve its session/window.
+/// a pane is currently focused by an attached tmux client and resolve its session/window,
+/// working directory, and pane title.
+///
+/// `#{pane_title}` is placed last so `splitn(7, FIELD_SEPARATOR)` preserves arbitrary
+/// pane titles verbatim.
 pub const PANE_ACTIVITY_FORMAT: &str = concat!(
     "#{session_name}::jeesh::",
     "#{window_index}::jeesh::",
     "#{session_attached}::jeesh::",
     "#{window_active}::jeesh::",
-    "#{pane_active}",
+    "#{pane_active}::jeesh::",
+    "#{pane_current_path}::jeesh::",
+    "#{pane_title}",
 );
 
 /// Summary metadata for an existing tmux session.
@@ -124,12 +130,14 @@ pub struct SessionInfo {
     pub path: String,
 }
 
-/// Active/attached visibility metadata for a single tmux pane.
+/// Active/attached visibility and context metadata for a single tmux pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneActivity {
     pub session_name: String,
     pub window_index: u32,
     pub is_active_attached: bool,
+    pub cwd: String,
+    pub pane_title: String,
 }
 
 impl PaneActivity {
@@ -584,10 +592,10 @@ impl TmuxClient {
 
 /// Parse the stdout of `tmux display-message -p -t <pane_id> <PANE_ACTIVITY_FORMAT>`.
 pub fn parse_pane_activity_line(line: &str) -> Result<PaneActivity> {
-    let fields: Vec<&str> = line.splitn(5, FIELD_SEPARATOR).collect();
-    if fields.len() != 5 {
+    let fields: Vec<&str> = line.splitn(7, FIELD_SEPARATOR).collect();
+    if fields.len() != 7 {
         return Err(Error::Parse(format!(
-            "expected 5 fields in tmux pane activity row, got {}: {line:?}",
+            "expected 7 fields in tmux pane activity row, got {}: {line:?}",
             fields.len()
         )));
     }
@@ -598,10 +606,14 @@ pub fn parse_pane_activity_line(line: &str) -> Result<PaneActivity> {
     let session_attached = fields[2].parse::<u32>().unwrap_or(0);
     let window_active = fields[3] == "1";
     let pane_active = fields[4] == "1";
+    let cwd = fields[5].to_string();
+    let pane_title = fields[6].to_string();
     Ok(PaneActivity {
         session_name,
         window_index,
         is_active_attached: session_attached > 0 && window_active && pane_active,
+        cwd,
+        pane_title,
     })
 }
 
@@ -1106,17 +1118,33 @@ mod tests {
     #[test]
     fn parses_pane_activity_attached_and_background_states() {
         let s = FIELD_SEPARATOR;
-        let focused = parse_pane_activity_line(&format!("keyboard{s}4{s}1{s}1{s}1")).unwrap();
+        let focused = parse_pane_activity_line(&format!(
+            "keyboard{s}4{s}1{s}1{s}1{s}/home/ender/coding/keyboard{s}✳ cmo"
+        ))
+        .unwrap();
         assert_eq!(focused.target(), "keyboard:4");
         assert!(focused.is_active_attached);
+        assert_eq!(focused.cwd, "/home/ender/coding/keyboard");
+        assert_eq!(focused.pane_title, "✳ cmo");
 
-        let detached = parse_pane_activity_line(&format!("keyboard{s}4{s}0{s}1{s}1")).unwrap();
+        let detached = parse_pane_activity_line(&format!(
+            "keyboard{s}4{s}0{s}1{s}1{s}/home/ender/coding/keyboard{s}"
+        ))
+        .unwrap();
         assert!(!detached.is_active_attached);
+        assert_eq!(detached.pane_title, "");
 
-        let bg_window = parse_pane_activity_line(&format!("keyboard{s}2{s}1{s}0{s}1")).unwrap();
+        let bg_window = parse_pane_activity_line(&format!(
+            "keyboard{s}2{s}1{s}0{s}1{s}/srv/app{s}title::jeesh::with-sep"
+        ))
+        .unwrap();
         assert!(!bg_window.is_active_attached);
+        assert_eq!(bg_window.pane_title, "title::jeesh::with-sep");
 
-        let bg_pane = parse_pane_activity_line(&format!("keyboard{s}4{s}1{s}1{s}0")).unwrap();
+        let bg_pane = parse_pane_activity_line(&format!(
+            "keyboard{s}4{s}1{s}1{s}0{s}/home/ender/coding/keyboard{s}agy"
+        ))
+        .unwrap();
         assert!(!bg_pane.is_active_attached);
 
         assert!(parse_pane_activity_line("malformed").is_err());
