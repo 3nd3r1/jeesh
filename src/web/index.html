@@ -458,7 +458,15 @@
     .quick-keys {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 2px;
+    }
+
+    .key-sep {
+      width: 1px;
+      height: 12px;
+      background: var(--border-strong);
+      margin: 0 4px;
     }
 
     .key-btn {
@@ -628,6 +636,11 @@
             <div class="quick-keys">
               <button id="upBtn" class="key-btn" type="button" title="Send Up Arrow" disabled><kbd>↑</kbd></button>
               <button id="downBtn" class="key-btn" type="button" title="Send Down Arrow" disabled><kbd>↓</kbd></button>
+              <button class="key-btn choice" type="button" data-choice="1" title="Send option 1" disabled><kbd>1</kbd></button>
+              <button class="key-btn choice" type="button" data-choice="2" title="Send option 2" disabled><kbd>2</kbd></button>
+              <button class="key-btn choice" type="button" data-choice="3" title="Send option 3" disabled><kbd>3</kbd></button>
+              <button class="key-btn choice" type="button" data-choice="4" title="Send option 4" disabled><kbd>4</kbd></button>
+              <span class="key-sep" aria-hidden="true"></span>
               <button id="acceptBtn" class="key-btn accept" type="button" title="Send Enter" disabled>Accept <kbd>↵</kbd></button>
               <button id="rejectBtn" class="key-btn reject" type="button" title="Send Escape" disabled>Reject <kbd>Esc</kbd></button>
               <button id="stopBtn" class="key-btn stop" type="button" title="Send Ctrl-C" disabled>Stop <kbd>^C</kbd></button>
@@ -704,6 +717,7 @@
         activeMsg: $("activeMsg"),
         upBtn: $("upBtn"),
         downBtn: $("downBtn"),
+        choiceBtns: Array.from(document.querySelectorAll(".quick-keys .key-btn.choice")),
         acceptBtn: $("acceptBtn"),
         rejectBtn: $("rejectBtn"),
         stopBtn: $("stopBtn"),
@@ -1006,6 +1020,7 @@
         const hasAgent = Boolean(agent);
         els.upBtn.disabled = !hasAgent;
         els.downBtn.disabled = !hasAgent;
+        for (const btn of els.choiceBtns) btn.disabled = !hasAgent;
         els.acceptBtn.disabled = !hasAgent;
         els.rejectBtn.disabled = !hasAgent;
         els.stopBtn.disabled = !hasAgent;
@@ -1388,6 +1403,9 @@
 
       els.upBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "up"));
       els.downBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "down"));
+      for (const btn of els.choiceBtns) {
+        btn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, btn.dataset.choice));
+      }
       els.acceptBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "accept"));
       els.rejectBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "reject"));
       els.stopBtn.addEventListener("click", () => state.selectedPane && sendKey(state.selectedPane, "interrupt"));

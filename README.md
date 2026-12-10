@@ -80,6 +80,8 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 | `i` | Focus prompt bar (`Enter` sends, `Esc` cancels, `C-u` clears) |
 | `y` / `Enter` | Send `Enter` (accept) to selected pane |
 | `n` | Send `Escape` (reject) to selected pane |
+| `1`–`9` | Send numbered choice (`1`–`9`) to permission menu |
+| `J` / `K` or `C-n` / `C-p` | Send `Down` / `Up` to permission menu (also `Shift+↓/↑`) |
 | `C-x` | Send `C-c` (interrupt) to selected pane |
 | `s` | Toggle sidebar sort (`recent` first / grouped by `project`) |
 | `C-u` / `C-d` or `PgUp` / `PgDn` | Scroll preview up or down (`G` snaps back to live bottom) |

@@ -21,6 +21,8 @@ const NORMAL_HINTS: &[(&str, &str)] = &[
     ("i", "prompt"),
     ("y", "accept"),
     ("n", "reject"),
+    ("1-9", "pick"),
+    ("J/K", "menu"),
     ("C-x", "stop"),
     ("s", "sort"),
     ("C-u/d", "scroll"),

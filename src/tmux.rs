@@ -22,12 +22,31 @@ pub enum ControlKey {
     Interrupt,
     Up,
     Down,
+    Choice(u8),
     PageUp,
     PageDown,
     ScrollBottom,
 }
 
 impl ControlKey {
+    /// Construct a numbered permission-menu option (`1`..=`9`).
+    #[must_use]
+    pub const fn choice(number: u8) -> Option<Self> {
+        match number {
+            1..=9 => Some(Self::Choice(number)),
+            _ => None,
+        }
+    }
+
+    /// Construct a numbered permission-menu option from an ASCII digit (`'1'`..=`'9'`).
+    #[must_use]
+    pub const fn from_digit(ch: char) -> Option<Self> {
+        match ch {
+            '1'..='9' => Some(Self::Choice((ch as u8) - b'0')),
+            _ => None,
+        }
+    }
+
     /// Return the tmux `send-keys` key name for this control action.
     #[must_use]
     pub const fn as_tmux_key(self) -> &'static str {
@@ -37,6 +56,16 @@ impl ControlKey {
             Self::Interrupt => "C-c",
             Self::Up => "Up",
             Self::Down => "Down",
+            Self::Choice(1) => "1",
+            Self::Choice(2) => "2",
+            Self::Choice(3) => "3",
+            Self::Choice(4) => "4",
+            Self::Choice(5) => "5",
+            Self::Choice(6) => "6",
+            Self::Choice(7) => "7",
+            Self::Choice(8) => "8",
+            Self::Choice(9) => "9",
+            Self::Choice(_) => "",
             Self::PageUp => "PPage",
             Self::PageDown => "NPage",
             Self::ScrollBottom => "C-End",
@@ -58,6 +87,15 @@ impl ControlKey {
             "interrupt" | "cancel" | "ctrl-c" | "c-c" => Some(Self::Interrupt),
             "up" => Some(Self::Up),
             "down" => Some(Self::Down),
+            "1" => Some(Self::Choice(1)),
+            "2" => Some(Self::Choice(2)),
+            "3" => Some(Self::Choice(3)),
+            "4" => Some(Self::Choice(4)),
+            "5" => Some(Self::Choice(5)),
+            "6" => Some(Self::Choice(6)),
+            "7" => Some(Self::Choice(7)),
+            "8" => Some(Self::Choice(8)),
+            "9" => Some(Self::Choice(9)),
             "pageup" | "pgup" | "ppage" => Some(Self::PageUp),
             "pagedown" | "pgdn" | "npage" => Some(Self::PageDown),
             "scroll-bottom" | "c-end" | "ctrl-end" => Some(Self::ScrollBottom),
@@ -816,6 +854,19 @@ mod tests {
             ambient.send_keys_args("%10", "Down").unwrap(),
             vec!["send-keys", "-t", "%10", "Down"]
         );
+        assert_eq!(
+            ambient.send_keys_args("%10", "2").unwrap(),
+            vec!["send-keys", "-t", "%10", "2"]
+        );
+        assert_eq!(ControlKey::choice(1), Some(ControlKey::Choice(1)));
+        assert_eq!(ControlKey::choice(9), Some(ControlKey::Choice(9)));
+        assert_eq!(ControlKey::choice(0), None);
+        assert_eq!(ControlKey::choice(10), None);
+        assert_eq!(ControlKey::from_digit('3'), Some(ControlKey::Choice(3)));
+        assert_eq!(ControlKey::from_digit('0'), None);
+        assert_eq!(ControlKey::from_alias("4"), Some(ControlKey::Choice(4)));
+        assert_eq!(ControlKey::Choice(4).as_tmux_key(), "4");
+        assert_eq!(ControlKey::Choice(0).as_tmux_key(), "");
         assert_eq!(
             ambient.switch_client_args("%10").unwrap(),
             vec!["switch-client", "-t", "%10"]

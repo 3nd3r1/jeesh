@@ -412,12 +412,20 @@ impl AppState {
     fn handle_normal_key(&mut self, key: KeyEvent) -> AppAction {
         let is_repeat = key.kind == KeyEventKind::Repeat;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         match key.code {
             KeyCode::Char('c') if ctrl && !is_repeat => AppAction::Quit,
             KeyCode::Char('x') if ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Interrupt)
             }
+            KeyCode::Char('p') if ctrl => self.dispatch_control_key(ControlKey::Up),
+            KeyCode::Char('n') if ctrl => self.dispatch_control_key(ControlKey::Down),
+            KeyCode::Up if shift && !ctrl => self.dispatch_control_key(ControlKey::Up),
+            KeyCode::Down if shift && !ctrl => self.dispatch_control_key(ControlKey::Down),
+            KeyCode::Char('K') if !ctrl && !alt => self.dispatch_control_key(ControlKey::Up),
+            KeyCode::Char('J') if !ctrl && !alt => self.dispatch_control_key(ControlKey::Down),
             KeyCode::PageUp => self.handle_preview_scroll_up(),
             KeyCode::Char('u') if ctrl => self.handle_preview_scroll_up(),
             KeyCode::PageDown => self.handle_preview_scroll_down(),
@@ -461,6 +469,13 @@ impl AppState {
                     self.set_info("No agent selected");
                 }
                 AppAction::None
+            }
+            KeyCode::Char(ch @ '1'..='9') if !ctrl && !alt && !is_repeat => {
+                if let Some(choice) = ControlKey::from_digit(ch) {
+                    self.dispatch_control_key(choice)
+                } else {
+                    AppAction::None
+                }
             }
             KeyCode::Char('y') | KeyCode::Enter if !ctrl && !is_repeat => {
                 self.dispatch_control_key(ControlKey::Accept)
@@ -1336,6 +1351,116 @@ mod tests {
         let mut release = key(KeyCode::Char('q'));
         release.kind = KeyEventKind::Release;
         assert_eq!(state.handle_key_event(release), AppAction::None);
+    }
+
+    #[test]
+    fn normal_mode_dispatches_multi_option_approval_and_menu_navigation_keys() {
+        let mut state = AppState::from_agents(vec![
+            make_agent("%10", "jeesh", 1, AgentKind::Claude, AgentStatus::Waiting),
+            make_agent("%20", "jeesh", 2, AgentKind::Agy, AgentStatus::Waiting),
+        ]);
+        let initial_pane = state.selected_agent().unwrap().pane_id.clone();
+
+        // Numbered choices 1..=9 dispatch to the selected pane without moving sidebar selection.
+        for digit in 1u8..=9 {
+            let ch = char::from(b'0' + digit);
+            assert_eq!(
+                state.handle_key_event(key(KeyCode::Char(ch))),
+                AppAction::SendControlKey {
+                    pane_id: initial_pane.clone(),
+                    key: ControlKey::Choice(digit),
+                }
+            );
+            assert_eq!(state.selected_agent().unwrap().pane_id, initial_pane);
+        }
+
+        // Repeat and modified digits are ignored to avoid accidental double-picks.
+        let mut repeat_digit = key(KeyCode::Char('1'));
+        repeat_digit.kind = KeyEventKind::Repeat;
+        assert_eq!(state.handle_key_event(repeat_digit), AppAction::None);
+        assert_eq!(state.handle_key_event(ctrl_key('1')), AppAction::None);
+        assert_eq!(
+            state.handle_key_event(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)),
+            AppAction::None
+        );
+
+        // Menu navigation keys send Up/Down to the pane without changing sidebar selection.
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('J'))),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Down,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Char('K'))),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Up,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(ctrl_key('n')),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Down,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(ctrl_key('p')),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Up,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Down,
+            }
+        );
+        assert_eq!(
+            state.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
+            AppAction::SendControlKey {
+                pane_id: initial_pane.clone(),
+                key: ControlKey::Up,
+            }
+        );
+        assert_eq!(state.selected_agent().unwrap().pane_id, initial_pane);
+
+        // Plain j/k and unmodified arrows still navigate the agent sidebar.
+        assert!(matches!(
+            state.handle_key_event(key(KeyCode::Char('j'))),
+            AppAction::SelectionChanged(_)
+        ));
+        assert_ne!(state.selected_agent().unwrap().pane_id, initial_pane);
+        assert!(matches!(
+            state.handle_key_event(key(KeyCode::Up)),
+            AppAction::SelectionChanged(_)
+        ));
+        assert_eq!(state.selected_agent().unwrap().pane_id, initial_pane);
+        assert!(matches!(
+            state.handle_key_event(key(KeyCode::Down)),
+            AppAction::SelectionChanged(_)
+        ));
+        assert_ne!(state.selected_agent().unwrap().pane_id, initial_pane);
+        assert!(matches!(
+            state.handle_key_event(key(KeyCode::Char('k'))),
+            AppAction::SelectionChanged(_)
+        ));
+        assert_eq!(state.selected_agent().unwrap().pane_id, initial_pane);
+
+        // Empty state reports a friendly notice instead of dispatching.
+        let mut empty = AppState::new();
+        assert_eq!(
+            empty.handle_key_event(key(KeyCode::Char('2'))),
+            AppAction::None
+        );
+        assert_eq!(
+            empty.notice(),
+            Some(&StatusNotice::Info("No agent selected".to_string()))
+        );
     }
 
     #[test]

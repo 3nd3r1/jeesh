@@ -106,6 +106,8 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
     assert!(html.contains("closePaneBtn"));
     assert!(html.contains("killModal"));
     assert!(html.contains("sortProjectBtn"));
+    assert!(html.contains("data-choice=\"1\""));
+    assert!(html.contains("data-choice=\"4\""));
 
     // 2. GET /api/agents returns discovered agy pane with hook state.
     let (status, body) = http_request(addr, "GET", "/api/agents", None);
@@ -161,6 +163,42 @@ fn web_api_serves_index_agents_sessions_capture_send_and_errors() {
         thread::sleep(Duration::from_millis(40));
     }
     assert!(saw_echo, "prompt sent via HTTP was not echoed by pane");
+
+    // 5b. POST /api/panes/%25N/send with numbered choice + accept delivers `2` + Enter.
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        &format!("/api/panes/{encoded_pane}/send"),
+        Some(r#"{"key":"2"}"#),
+    );
+    assert_eq!(status, 200, "choice key send failed: {body}");
+    let (status, body) = http_request(
+        addr,
+        "POST",
+        &format!("/api/panes/{encoded_pane}/send"),
+        Some(r#"{"key":"accept"}"#),
+    );
+    assert_eq!(status, 200, "accept key send failed: {body}");
+
+    let mut saw_choice = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let (_, cap_body) = http_request(
+            addr,
+            "GET",
+            &format!("/api/panes/{encoded_pane}/capture"),
+            None,
+        );
+        if cap_body.contains("GOT:2") {
+            saw_choice = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        saw_choice,
+        "choice key sent via HTTP was not echoed by pane"
+    );
 
     // 6. Error handling: missing pane -> 404, invalid pane -> 400, bad spawn -> 400/404.
     let (status, _) = http_request(addr, "GET", "/api/panes/%2599999/capture", None);
