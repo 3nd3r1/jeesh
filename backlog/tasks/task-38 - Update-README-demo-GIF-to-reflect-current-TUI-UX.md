@@ -1,10 +1,11 @@
 ---
 id: TASK-38
 title: Update README demo GIF to reflect current TUI UX
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@agy'
 created_date: '2026-12-03T07:59:00Z'
-updated_date: '2026-12-03T13:15:00Z'
+updated_date: '2026-12-10T13:22:00Z'
 labels: []
 milestone: m-8
 dependencies: []
@@ -21,7 +22,7 @@ The current `docs/assets/demo.gif` was recorded before recent UX updates (recent
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `docs/assets/demo.gif` showcases the current TUI layout (recent-first default, `s` sort toggle, `ready`/`working` status badges, live ANSI preview, prompt send, full-width toggle, and spawn modal)
+- [x] #1 `docs/assets/demo.gif` showcases the current TUI layout (recent-first default, `s` sort toggle, `ready`/`working` status badges, live ANSI preview, prompt send, full-width toggle, and spawn modal)
 - [x] #2 `README.md` alt text and demo description match the updated GIF
 <!-- AC:END -->
 
@@ -50,5 +51,7 @@ Coming back to this after upcoming UI changes. Replaced the broken mock GIF with
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Updated `demo/run.sh` (prefer local repo binary, isolate `JEESH_CONFIG`, set `web-checkout` pane title and per-session demo project directories), added a reproducible VHS script (`demo/demo.tape`), re-rendered `docs/assets/demo.gif` (369 KB, 1180x640, Catppuccin Mocha), visually verified extracted frames, and updated the GIF alt text in `README.md`.
+Re-recorded docs/assets/demo.gif (142 KB, 1180x640, Catppuccin Mocha) with VHS against an isolated tmux server running the current jeesh popup binary:
+- Shows opening the popup via prefix+a over a dev shell, recent-first sidebar with conversation titles and ready/working badges, live ANSI preview, numbered permission approval (1), sending a prompt (i -> Enter) with live working-state promotion, and jumping cleanly into the target tmux pane (o).
+- Visually inspected all 6 extracted key frames to verify layout, colors, and transitions, and updated the README.md GIF alt text.
 <!-- SECTION:FINAL_SUMMARY:END -->

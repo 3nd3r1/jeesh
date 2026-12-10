@@ -12,7 +12,7 @@ A tmux-native multi-agent console (popup TUI and local Web UI) for managing mult
 
 ## Demo
 
-![jeesh popup showing recent-first agent list with ready/working status badges, project sort toggle, live ANSI pane preview, prompt composer, full-width toggle, and spawn modal](docs/assets/demo.gif)
+![jeesh tmux popup showing recent-first agent list with conversation titles and ready/working badges, live ANSI preview, numbered permission approval, prompt sending, and jumping into the target pane with o](docs/assets/demo.gif)
 
 ## Install
 
