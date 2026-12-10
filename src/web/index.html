@@ -492,6 +492,25 @@
       font-family: var(--mono);
       font-size: 10px;
       color: var(--dim);
+      transition: color 100ms ease;
+    }
+    .key-btn.choice,
+    #upBtn,
+    #downBtn {
+      min-width: 22px;
+      justify-content: center;
+      padding: 3px 5px;
+    }
+    .key-btn.choice kbd,
+    #upBtn kbd,
+    #downBtn kbd {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .key-btn.choice:hover:not(:disabled) kbd,
+    #upBtn:hover:not(:disabled) kbd,
+    #downBtn:hover:not(:disabled) kbd {
+      color: var(--text);
     }
 
     .send-btn {

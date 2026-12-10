@@ -17,10 +17,9 @@ use super::state::{
 };
 
 const NORMAL_HINTS: &[(&str, &str)] = &[
-    ("j/k", "select"),
+    ("j/k", "nav"),
     ("i", "prompt"),
-    ("y", "accept"),
-    ("n", "reject"),
+    ("y/n", "ok/no"),
     ("1-9", "pick"),
     ("J/K", "menu"),
     ("C-x", "stop"),
@@ -574,39 +573,63 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             msg.as_str(),
             Style::default().fg(Color::Yellow),
         )),
-        None => match state.mode() {
-            InputMode::Normal => {
-                if state.ready_count() > 0 {
-                    let mut hints = Vec::with_capacity(NORMAL_HINTS.len() + 1);
-                    hints.push(("]", "next ready"));
-                    hints.extend_from_slice(NORMAL_HINTS);
-                    format_hint_bar(&hints)
-                } else {
-                    format_hint_bar(NORMAL_HINTS)
+        None => {
+            let max_width = usize::from(area.width);
+            match state.mode() {
+                InputMode::Normal => {
+                    if state.ready_count() > 0 {
+                        let mut hints = Vec::with_capacity(NORMAL_HINTS.len() + 1);
+                        hints.push(("]", "ready"));
+                        hints.extend_from_slice(NORMAL_HINTS);
+                        format_hint_bar(&hints, max_width)
+                    } else {
+                        format_hint_bar(NORMAL_HINTS, max_width)
+                    }
                 }
+                InputMode::Prompt => format_hint_bar(PROMPT_HINTS, max_width),
+                InputMode::Spawn => format_hint_bar(SPAWN_HINTS, max_width),
+                InputMode::ConfirmKill => format_hint_bar(CONFIRM_KILL_HINTS, max_width),
             }
-            InputMode::Prompt => format_hint_bar(PROMPT_HINTS),
-            InputMode::Spawn => format_hint_bar(SPAWN_HINTS),
-            InputMode::ConfirmKill => format_hint_bar(CONFIRM_KILL_HINTS),
-        },
+        }
     };
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn format_hint_bar(pairs: &[(&str, &str)]) -> Line<'static> {
+fn format_hint_bar(pairs: &[(&str, &str)], max_width: usize) -> Line<'static> {
     let key_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
     let label_style = Style::default().fg(Color::Gray);
 
+    let wide_total: usize = pairs
+        .iter()
+        .enumerate()
+        .map(|(idx, (k, l))| {
+            (if idx > 0 { 2 } else { 0 }) + k.chars().count() + 1 + l.chars().count()
+        })
+        .sum();
+    let sep = if wide_total <= max_width { "  " } else { " " };
+    let sep_width = sep.len();
+
     let mut spans = Vec::with_capacity(pairs.len() * 4);
+    let mut used = 0usize;
     for (idx, (key, label)) in pairs.iter().enumerate() {
+        let item_width = key.chars().count() + 1 + label.chars().count();
+        let needed = if idx > 0 {
+            sep_width + item_width
+        } else {
+            item_width
+        };
+        if used + needed > max_width && idx > 0 {
+            break;
+        }
         if idx > 0 {
-            spans.push(Span::raw("  "));
+            spans.push(Span::raw(sep));
         }
         spans.push(Span::styled((*key).to_string(), key_style));
         spans.push(Span::raw(" "));
         spans.push(Span::styled((*label).to_string(), label_style));
+        used += needed;
     }
     Line::from(spans)
 }
@@ -1134,6 +1157,51 @@ mod tests {
         assert!(
             text.contains("y/Enter close pane"),
             "missing footer hint:\n{text}"
+        );
+    }
+
+    #[test]
+    fn normal_footer_fits_at_120_cols_and_truncates_cleanly_at_narrow_widths() {
+        let state = AppState::from_agents(vec![make_agent(
+            "%1",
+            "jeesh",
+            1,
+            AgentKind::Claude,
+            AgentStatus::Waiting,
+            "approve-cmd",
+        )]);
+
+        let wide = render_to_buffer(&state, 120, 12);
+        let wide_footer = buffer_text(&wide)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .trim_end()
+            .to_string();
+        assert!(
+            wide_footer.contains("1-9 pick")
+                && wide_footer.contains("J/K menu")
+                && wide_footer.contains("q quit"),
+            "expected all normal hints to fit at 120 cols:\n{wide_footer}"
+        );
+
+        let narrow = render_to_buffer(&state, 70, 12);
+        let narrow_footer = buffer_text(&narrow)
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .trim_end()
+            .to_string();
+        assert!(
+            narrow_footer.contains("1-9 pick") && narrow_footer.contains("J/K menu"),
+            "expected menu hints to remain visible at 70 cols:\n{narrow_footer}"
+        );
+        // Should end on a complete label, never a half-clipped word.
+        assert!(
+            narrow_footer.ends_with("stop")
+                || narrow_footer.ends_with("sort")
+                || narrow_footer.ends_with("menu"),
+            "expected clean whole-hint boundary at 70 cols:\n{narrow_footer}"
         );
     }
 }
