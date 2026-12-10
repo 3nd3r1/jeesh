@@ -103,6 +103,9 @@ pub enum AppAction {
 /// Number of visual lines moved per preview scroll step (`PgUp`/`PgDn`, `C-u`/`C-d`).
 const PREVIEW_SCROLL_STEP: usize = 10;
 
+/// Maximum number of submitted prompts retained in-session for Up/Down recall.
+const MAX_PROMPT_HISTORY: usize = 100;
+
 /// Terminal-independent state model for the `jeesh` popup TUI.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -114,6 +117,9 @@ pub struct AppState {
     mode: InputMode,
     prompt_input: String,
     prompt_cursor: usize,
+    prompt_history: Vec<String>,
+    history_cursor: Option<usize>,
+    history_draft: Option<String>,
     spawn_picker: Option<SpawnPickerState>,
     confirm_kill: Option<ConfirmKillState>,
     full_width_preview: bool,
@@ -140,6 +146,9 @@ impl AppState {
             mode: InputMode::Normal,
             prompt_input: String::new(),
             prompt_cursor: 0,
+            prompt_history: Vec::new(),
+            history_cursor: None,
+            history_draft: None,
             spawn_picker: None,
             confirm_kill: None,
             full_width_preview: false,
@@ -244,10 +253,26 @@ impl AppState {
         self.prompt_cursor
     }
 
-    /// Character offset of the prompt cursor (safe for terminal cursor X positioning).
+    /// Number of lines in the current prompt input (always at least 1).
     #[must_use]
-    pub fn prompt_cursor_chars(&self) -> usize {
-        self.prompt_input[..self.prompt_cursor].chars().count()
+    pub fn prompt_line_count(&self) -> usize {
+        self.prompt_input.bytes().filter(|&b| b == b'\n').count() + 1
+    }
+
+    /// Zero-based `(line, col)` character coordinates of the prompt cursor.
+    #[must_use]
+    pub fn prompt_cursor_line_col(&self) -> (usize, usize) {
+        let prefix = &self.prompt_input[..self.prompt_cursor];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count();
+        let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+        let col = prefix[line_start..].chars().count();
+        (line, col)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn prompt_history(&self) -> &[String] {
+        &self.prompt_history
     }
 
     #[must_use]
@@ -590,6 +615,7 @@ impl AppState {
         let is_repeat = key.kind == KeyEventKind::Repeat;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         match key.code {
             KeyCode::Esc if !is_repeat => {
@@ -600,7 +626,15 @@ impl AppState {
                 self.cancel_prompt();
                 AppAction::None
             }
-            KeyCode::Enter if !is_repeat => self.submit_prompt(),
+            KeyCode::Enter if shift || alt => {
+                self.insert_prompt_char('\n');
+                AppAction::None
+            }
+            KeyCode::Char('j') if ctrl => {
+                self.insert_prompt_char('\n');
+                AppAction::None
+            }
+            KeyCode::Enter if !ctrl && !alt && !shift && !is_repeat => self.submit_prompt(),
             KeyCode::Backspace => {
                 self.delete_char_before_cursor();
                 AppAction::None
@@ -617,30 +651,51 @@ impl AppState {
                 self.move_cursor_right();
                 AppAction::None
             }
+            KeyCode::Up if !ctrl => {
+                if !self.move_cursor_up() {
+                    self.recall_history_older();
+                }
+                AppAction::None
+            }
+            KeyCode::Down if !ctrl => {
+                if !self.move_cursor_down() {
+                    self.recall_history_newer();
+                }
+                AppAction::None
+            }
+            KeyCode::Char('p') if ctrl => {
+                self.recall_history_older();
+                AppAction::None
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.recall_history_newer();
+                AppAction::None
+            }
             KeyCode::Home => {
-                self.prompt_cursor = 0;
+                self.move_cursor_line_start();
                 AppAction::None
             }
             KeyCode::End => {
-                self.prompt_cursor = self.prompt_input.len();
+                self.move_cursor_line_end();
                 AppAction::None
             }
             KeyCode::Char('a') if ctrl => {
-                self.prompt_cursor = 0;
+                self.move_cursor_line_start();
                 AppAction::None
             }
             KeyCode::Char('e') if ctrl => {
-                self.prompt_cursor = self.prompt_input.len();
+                self.move_cursor_line_end();
                 AppAction::None
             }
             KeyCode::Char('u') if ctrl => {
                 self.prompt_input.clear();
                 self.prompt_cursor = 0;
+                self.history_cursor = None;
+                self.history_draft = None;
                 AppAction::None
             }
             KeyCode::Char(ch) if !ctrl && !alt => {
-                self.prompt_input.insert(self.prompt_cursor, ch);
-                self.prompt_cursor += ch.len_utf8();
+                self.insert_prompt_char(ch);
                 AppAction::None
             }
             _ => AppAction::None,
@@ -761,6 +816,8 @@ impl AppState {
     fn cancel_prompt(&mut self) {
         self.prompt_input.clear();
         self.prompt_cursor = 0;
+        self.history_cursor = None;
+        self.history_draft = None;
         self.mode = InputMode::Normal;
     }
 
@@ -778,10 +835,108 @@ impl AppState {
         }
 
         let text = std::mem::take(&mut self.prompt_input);
+        self.record_prompt_history(&text);
         self.prompt_cursor = 0;
+        self.history_cursor = None;
+        self.history_draft = None;
         self.mode = InputMode::Normal;
         self.clear_notice();
         AppAction::SendPrompt { pane_id, text }
+    }
+
+    fn record_prompt_history(&mut self, text: &str) {
+        if self.prompt_history.last().is_some_and(|last| last == text) {
+            return;
+        }
+        self.prompt_history.push(text.to_string());
+        if self.prompt_history.len() > MAX_PROMPT_HISTORY {
+            let excess = self.prompt_history.len() - MAX_PROMPT_HISTORY;
+            self.prompt_history.drain(..excess);
+        }
+    }
+
+    fn insert_prompt_char(&mut self, ch: char) {
+        self.history_cursor = None;
+        self.history_draft = None;
+        self.prompt_input.insert(self.prompt_cursor, ch);
+        self.prompt_cursor += ch.len_utf8();
+    }
+
+    fn move_cursor_line_start(&mut self) {
+        self.prompt_cursor = self.prompt_input[..self.prompt_cursor]
+            .rfind('\n')
+            .map_or(0, |idx| idx + 1);
+    }
+
+    fn move_cursor_line_end(&mut self) {
+        self.prompt_cursor = self.prompt_input[self.prompt_cursor..]
+            .find('\n')
+            .map_or(self.prompt_input.len(), |rel| self.prompt_cursor + rel);
+    }
+
+    fn move_cursor_up(&mut self) -> bool {
+        let prefix = &self.prompt_input[..self.prompt_cursor];
+        let Some(cur_line_start_nl) = prefix.rfind('\n') else {
+            return false;
+        };
+        let col = prefix[cur_line_start_nl + 1..].chars().count();
+        let prev_line_start = prefix[..cur_line_start_nl]
+            .rfind('\n')
+            .map_or(0, |idx| idx + 1);
+        let prev_line = &self.prompt_input[prev_line_start..cur_line_start_nl];
+        self.prompt_cursor = prev_line_start + byte_offset_for_char_col(prev_line, col);
+        true
+    }
+
+    fn move_cursor_down(&mut self) -> bool {
+        let Some(rel_nl) = self.prompt_input[self.prompt_cursor..].find('\n') else {
+            return false;
+        };
+        let cur_line_start = self.prompt_input[..self.prompt_cursor]
+            .rfind('\n')
+            .map_or(0, |idx| idx + 1);
+        let col = self.prompt_input[cur_line_start..self.prompt_cursor]
+            .chars()
+            .count();
+        let next_line_start = self.prompt_cursor + rel_nl + 1;
+        let next_line_end = self.prompt_input[next_line_start..]
+            .find('\n')
+            .map_or(self.prompt_input.len(), |rel| next_line_start + rel);
+        let next_line = &self.prompt_input[next_line_start..next_line_end];
+        self.prompt_cursor = next_line_start + byte_offset_for_char_col(next_line, col);
+        true
+    }
+
+    fn recall_history_older(&mut self) {
+        if self.prompt_history.is_empty() {
+            return;
+        }
+        let next_idx = match self.history_cursor {
+            None => {
+                self.history_draft = Some(self.prompt_input.clone());
+                self.prompt_history.len() - 1
+            }
+            Some(0) => 0,
+            Some(idx) => idx - 1,
+        };
+        self.history_cursor = Some(next_idx);
+        self.prompt_input = self.prompt_history[next_idx].clone();
+        self.prompt_cursor = self.prompt_input.len();
+    }
+
+    fn recall_history_newer(&mut self) {
+        let Some(idx) = self.history_cursor else {
+            return;
+        };
+        if idx + 1 < self.prompt_history.len() {
+            let next_idx = idx + 1;
+            self.history_cursor = Some(next_idx);
+            self.prompt_input = self.prompt_history[next_idx].clone();
+        } else {
+            self.history_cursor = None;
+            self.prompt_input = self.history_draft.take().unwrap_or_default();
+        }
+        self.prompt_cursor = self.prompt_input.len();
     }
 
     fn move_cursor_left(&mut self) {
@@ -809,6 +964,8 @@ impl AppState {
         if self.prompt_cursor == 0 {
             return;
         }
+        self.history_cursor = None;
+        self.history_draft = None;
         if let Some((idx, _)) = self.prompt_input[..self.prompt_cursor]
             .char_indices()
             .last()
@@ -820,9 +977,17 @@ impl AppState {
 
     fn delete_char_at_cursor(&mut self) {
         if self.prompt_cursor < self.prompt_input.len() {
+            self.history_cursor = None;
+            self.history_draft = None;
             self.prompt_input.remove(self.prompt_cursor);
         }
     }
+}
+
+fn byte_offset_for_char_col(line: &str, col: usize) -> usize {
+    line.char_indices()
+        .nth(col)
+        .map_or(line.len(), |(idx, _)| idx)
 }
 
 /// Order agents according to the active [`SortMode`].
@@ -1486,7 +1651,7 @@ mod tests {
             );
         }
         assert_eq!(state.prompt_input(), "hi ✓!");
-        assert_eq!(state.prompt_cursor_chars(), 5);
+        assert_eq!(state.prompt_cursor_line_col(), (0, 5));
 
         // Move left twice, insert '?', backspace once
         state.handle_key_event(key(KeyCode::Left));
@@ -1524,6 +1689,157 @@ mod tests {
             state.notice(),
             Some(&StatusNotice::Info("Prompt is empty".to_string()))
         );
+    }
+
+    #[test]
+    fn prompt_mode_supports_multiline_editing_and_cursor_movement() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%9",
+            "jeesh",
+            0,
+            AgentKind::Claude,
+            AgentStatus::Idle,
+        )]);
+
+        state.handle_key_event(key(KeyCode::Char('i')));
+        for ch in "first ✓".chars() {
+            state.handle_key_event(key(KeyCode::Char(ch)));
+        }
+        // Shift+Enter inserts a newline without submitting.
+        assert_eq!(
+            state.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+            AppAction::None
+        );
+        for ch in "hi".chars() {
+            state.handle_key_event(key(KeyCode::Char(ch)));
+        }
+        // Ctrl+j and Alt+Enter also insert newlines.
+        assert_eq!(state.handle_key_event(ctrl_key('j')), AppAction::None);
+        for ch in "third line".chars() {
+            state.handle_key_event(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(state.prompt_input(), "first ✓\nhi\nthird line");
+        assert_eq!(state.prompt_line_count(), 3);
+        assert_eq!(state.prompt_cursor_line_col(), (2, 10));
+
+        // Up moves from col 10 on line 2 to clamped col 2 on shorter line 1 ("hi").
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_cursor_line_col(), (1, 2));
+
+        // Up again moves to col 2 on line 0 ("first ✓").
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_cursor_line_col(), (0, 2));
+
+        // Home/End and Ctrl+a/Ctrl+e operate within the current line.
+        state.handle_key_event(key(KeyCode::End));
+        assert_eq!(state.prompt_cursor_line_col(), (0, 7));
+        state.handle_key_event(ctrl_key('a'));
+        assert_eq!(state.prompt_cursor_line_col(), (0, 0));
+        state.handle_key_event(ctrl_key('e'));
+        assert_eq!(state.prompt_cursor_line_col(), (0, 7));
+
+        // Down moves to line 1 (clamped to col 2), then line 2 (col 2).
+        state.handle_key_event(key(KeyCode::Down));
+        assert_eq!(state.prompt_cursor_line_col(), (1, 2));
+        state.handle_key_event(key(KeyCode::Down));
+        assert_eq!(state.prompt_cursor_line_col(), (2, 2));
+
+        // Inserting at line 2, col 2 edits in place and Enter submits full multiline text.
+        state.handle_key_event(key(KeyCode::Char('!')));
+        assert_eq!(
+            state.handle_key_event(key(KeyCode::Enter)),
+            AppAction::SendPrompt {
+                pane_id: "%9".to_string(),
+                text: "first ✓\nhi\nth!ird line".to_string(),
+            }
+        );
+        assert_eq!(state.mode(), InputMode::Normal);
+        assert_eq!(state.prompt_input(), "");
+        assert_eq!(state.prompt_line_count(), 1);
+    }
+
+    #[test]
+    fn prompt_mode_recalls_history_and_preserves_unsent_draft() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%9",
+            "jeesh",
+            0,
+            AgentKind::Agy,
+            AgentStatus::Idle,
+        )]);
+
+        let send_text = |state: &mut AppState, text: &str| {
+            state.handle_key_event(key(KeyCode::Char('i')));
+            for ch in text.chars() {
+                if ch == '\n' {
+                    state.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+                } else {
+                    state.handle_key_event(key(KeyCode::Char(ch)));
+                }
+            }
+            state.handle_key_event(key(KeyCode::Enter))
+        };
+
+        assert!(matches!(
+            send_text(&mut state, "first prompt"),
+            AppAction::SendPrompt { .. }
+        ));
+        // Duplicate consecutive prompt should not create a duplicate history entry.
+        assert!(matches!(
+            send_text(&mut state, "first prompt"),
+            AppAction::SendPrompt { .. }
+        ));
+        assert!(matches!(
+            send_text(&mut state, "second\nmultiline"),
+            AppAction::SendPrompt { .. }
+        ));
+        assert_eq!(
+            state.prompt_history(),
+            &["first prompt".to_string(), "second\nmultiline".to_string()]
+        );
+
+        // Start typing an unsent draft, then recall older prompts via Up/Down.
+        state.handle_key_event(key(KeyCode::Char('i')));
+        for ch in "work in progress".chars() {
+            state.handle_key_event(key(KeyCode::Char(ch)));
+        }
+
+        // Up on line 0 recalls newest history entry.
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_input(), "second\nmultiline");
+        assert_eq!(state.prompt_cursor_line_col(), (1, 9));
+
+        // First Up moves from line 1 to line 0 within the recalled multiline prompt.
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_cursor_line_col(), (0, 6));
+        assert_eq!(state.prompt_input(), "second\nmultiline");
+
+        // Second Up (now on line 0) recalls the older entry.
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_input(), "first prompt");
+
+        // Up at oldest entry stays at oldest.
+        state.handle_key_event(key(KeyCode::Up));
+        assert_eq!(state.prompt_input(), "first prompt");
+
+        // Down steps forward to newest entry, then Ctrl+n restores the unsent draft.
+        state.handle_key_event(key(KeyCode::Down));
+        assert_eq!(state.prompt_input(), "second\nmultiline");
+        state.handle_key_event(ctrl_key('n'));
+        assert_eq!(state.prompt_input(), "work in progress");
+
+        // Editing a recalled entry detaches from history so Down doesn't clobber edits.
+        state.handle_key_event(ctrl_key('p'));
+        assert_eq!(state.prompt_input(), "second\nmultiline");
+        state.handle_key_event(key(KeyCode::Char('!')));
+        assert_eq!(state.prompt_input(), "second\nmultiline!");
+        state.handle_key_event(key(KeyCode::Down));
+        assert_eq!(state.prompt_input(), "second\nmultiline!");
+
+        // Cancelling with Esc clears input but keeps session history intact.
+        state.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(state.prompt_input(), "");
+        assert_eq!(state.prompt_history().len(), 2);
     }
 
     #[test]

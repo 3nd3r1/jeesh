@@ -77,7 +77,7 @@ jeesh hook Stop             # record hook state for $TMUX_PANE (emits {})
 |---|---|
 | `j` / `k` or arrows | Select agent |
 | `]` / `[` | Jump to next or previous `ready` agent |
-| `i` | Focus prompt bar (`Enter` sends, `Esc` cancels, `C-u` clears) |
+| `i` | Focus prompt bar (`Enter` sends, `C-j`/`S-Enter` newline, `↑`/`↓` history, `Esc` cancels, `C-u` clears) |
 | `y` / `Enter` | Send `Enter` (accept) to selected pane |
 | `n` | Send `Escape` (reject) to selected pane |
 | `1`–`9` | Send numbered choice (`1`–`9`) to permission menu |

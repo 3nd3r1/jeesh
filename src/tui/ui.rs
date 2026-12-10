@@ -32,7 +32,16 @@ const NORMAL_HINTS: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 
-const PROMPT_HINTS: &[(&str, &str)] = &[("Enter", "send"), ("Esc", "cancel"), ("C-u", "clear")];
+const PROMPT_HINTS: &[(&str, &str)] = &[
+    ("Enter", "send"),
+    ("C-j/S-Enter", "newline"),
+    ("↑/↓", "history"),
+    ("Esc", "cancel"),
+    ("C-u", "clear"),
+];
+
+/// Maximum visible input rows inside the focused prompt box before vertical scrolling.
+const MAX_VISIBLE_PROMPT_LINES: usize = 5;
 
 const SPAWN_HINTS: &[(&str, &str)] = &[
     ("j/k", "session"),
@@ -66,11 +75,20 @@ fn distinct_display_name(agent: &AgentInstance) -> Option<&str> {
 
 /// Render the full `jeesh` popup frame from immutable [`AppState`].
 pub fn render(frame: &mut Frame<'_>, state: &AppState) {
+    let prompt_rows = if state.mode() == InputMode::Prompt {
+        let max_rows =
+            usize::from(frame.area().height.saturating_sub(8)).clamp(1, MAX_VISIBLE_PROMPT_LINES);
+        state.prompt_line_count().clamp(1, max_rows)
+    } else {
+        1
+    };
+    let prompt_height = u16::try_from(prompt_rows + 2).unwrap_or(3);
+
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(5),
-            Constraint::Length(3),
+            Constraint::Length(prompt_height),
             Constraint::Length(1),
         ])
         .split(frame.area());
@@ -508,45 +526,68 @@ fn render_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 
     let inner = block.inner(area);
     let (content, cursor_pos) = if focused {
-        let prefix = "› ";
         let prefix_chars = 2usize;
         let avail = usize::from(inner.width).saturating_sub(prefix_chars);
-        let cursor_chars = state.prompt_cursor_chars();
-        let scroll_chars = if avail == 0 {
+        let visible_rows = usize::from(inner.height).max(1);
+        let (cursor_line, cursor_col) = state.prompt_cursor_line_col();
+        let scroll_y = cursor_line.saturating_sub(visible_rows.saturating_sub(1));
+        let scroll_x = if avail == 0 {
             0
         } else {
-            cursor_chars.saturating_sub(avail.saturating_sub(1))
+            cursor_col.saturating_sub(avail.saturating_sub(1))
         };
-        let visible_input: String = state.prompt_input().chars().skip(scroll_chars).collect();
-        let line = Line::from(vec![
-            Span::styled(
-                prefix,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(visible_input),
-        ]);
-        let cursor_offset = (cursor_chars - scroll_chars).min(avail);
+
+        let rendered_lines: Vec<Line<'static>> = state
+            .prompt_input()
+            .split('\n')
+            .enumerate()
+            .skip(scroll_y)
+            .take(visible_rows)
+            .map(|(line_idx, raw_line)| {
+                let prefix = if line_idx == 0 {
+                    Span::styled(
+                        "› ",
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    Span::styled("· ", Style::default().fg(Color::DarkGray))
+                };
+                let line_scroll = if line_idx == cursor_line { scroll_x } else { 0 };
+                let visible_slice: String = raw_line.chars().skip(line_scroll).collect();
+                Line::from(vec![prefix, Span::raw(visible_slice)])
+            })
+            .collect();
+
+        let cursor_offset_x = (cursor_col - scroll_x).min(avail);
+        let cursor_offset_y = cursor_line - scroll_y;
         let cursor_x = inner
             .x
-            .saturating_add(u16::try_from(prefix_chars + cursor_offset).unwrap_or(0))
+            .saturating_add(u16::try_from(prefix_chars + cursor_offset_x).unwrap_or(0))
             .min(inner.x.saturating_add(inner.width.saturating_sub(1)));
-        (line, Some(Position::new(cursor_x, inner.y)))
+        let cursor_y = inner
+            .y
+            .saturating_add(u16::try_from(cursor_offset_y).unwrap_or(0))
+            .min(inner.y.saturating_add(inner.height.saturating_sub(1)));
+        (
+            Text::from(rendered_lines),
+            Some(Position::new(cursor_x, cursor_y)),
+        )
     } else if let Some(agent) = state.selected_agent() {
         (
-            Line::from(Span::styled(
+            Text::from(Line::from(Span::styled(
                 format!("Press i to prompt {}...", agent_target_label(agent)),
                 Style::default().fg(Color::DarkGray),
-            )),
+            ))),
             None,
         )
     } else {
         (
-            Line::from(Span::styled(
+            Text::from(Line::from(Span::styled(
                 "No active agent selected.",
                 Style::default().fg(Color::DarkGray),
-            )),
+            ))),
             None,
         )
     };
@@ -1202,6 +1243,41 @@ mod tests {
                 || narrow_footer.ends_with("sort")
                 || narrow_footer.ends_with("menu"),
             "expected clean whole-hint boundary at 70 cols:\n{narrow_footer}"
+        );
+    }
+
+    #[test]
+    fn multiline_prompt_renders_continuation_markers_and_prompt_hints() {
+        let mut state = AppState::from_agents(vec![make_agent(
+            "%5",
+            "jeesh",
+            1,
+            AgentKind::Claude,
+            AgentStatus::Idle,
+            "refactor",
+        )]);
+        state.handle_key_event(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        for ch in "line one".chars() {
+            state.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        state.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        for ch in "line two".chars() {
+            state.handle_key_event(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+
+        let buf = render_to_buffer(&state, 100, 18);
+        let text = buffer_text(&buf);
+        assert!(
+            text.contains("› line one"),
+            "missing first prompt line:\n{text}"
+        );
+        assert!(
+            text.contains("· line two"),
+            "missing continuation prompt line:\n{text}"
+        );
+        assert!(
+            text.contains("C-j/S-Enter newline") && text.contains("↑/↓ history"),
+            "missing multiline/history hints:\n{text}"
         );
     }
 }
