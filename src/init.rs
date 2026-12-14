@@ -17,7 +17,7 @@ pub const AGENT_SETUP_URL: &str =
     "https://raw.githubusercontent.com/3nd3r1/jeesh/main/docs/agent-setup.md";
 
 /// Recommended tmux keybinding for launching `jeesh` in a popup.
-pub const TMUX_POPUP_BINDING: &str = r#"bind a display-popup -E -w 90% -h 85% "jeesh""#;
+pub const TMUX_POPUP_BINDING: &str = r#"bind a display-popup -E -B -w 90% -h 85% "jeesh""#;
 
 /// Options controlling `jeesh init` behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -81,7 +81,7 @@ If either file is managed by Nix / Home Manager / dotfiles, merge the following 
 Add this binding to the user's tmux config (do **not** touch global `status-*` options or user tmux hooks; if `bind a` conflicts with an existing binding, pick a non-conflicting key and tell the user):
 
 ```tmux
-bind a display-popup -E -w 90% -h 85% "jeesh"
+bind a display-popup -E -B -w 90% -h 85% "jeesh"
 ```
 
 Reload tmux if a server is running (e.g. `tmux source-file ~/.tmux.conf`), or rebuild Home Manager / NixOS if managed declaratively.

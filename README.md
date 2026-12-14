@@ -53,7 +53,7 @@ Or add the flake as an input in NixOS / Home Manager and install `inputs.jeesh.p
 Open `jeesh` in a tmux popup over your existing server:
 
 ```tmux
-bind a display-popup -E -w 90% -h 85% "jeesh"
+bind a display-popup -E -B -w 90% -h 85% "jeesh"
 ```
 
 `jeesh` stays a guest in tmux. It never spawns a competing tmux server, never nests PTYs, and never touches global `status-*` options or user tmux hooks.
